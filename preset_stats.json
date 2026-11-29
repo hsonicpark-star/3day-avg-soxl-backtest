@@ -100,6 +100,14 @@
    "start": "2010-03-12",
    "end": "2026-11-25"
   },
+  "dss/SOXL/🌋 공격형V6": {
+   "sig": "ag_buy=3.15|ag_div=6.0|ag_hold=8.0|ag_sell=3.75|fee_rate=0.04|lcr=20.0|pcr=75.0|renewal_period=10.0|sf_buy=3.3|sf_div=6.0|sf_hold=38.0|sf_sell=1.8|vreg=1",
+   "cagr": 0.687235,
+   "mdd": -0.43858,
+   "calmar": 1.567,
+   "start": "2010-03-12",
+   "end": "2026-11-27"
+  },
   "dss/SOXL/🎭 양면형W": {
    "sig": "ag_buy=3.15|ag_div=7.0|ag_hold=8.0|ag_sell=3.75|ag_w=0,4.75,0.25,0.417,0.583,0.75,2.25|fee_rate=0.04|lcr=20.0|pcr=75.0|renewal_period=10.0|sf_buy=3.3|sf_div=8.0|sf_hold=38.0|sf_sell=1.8|sf_w=0,2.5,1,1.188,1.375,1.562,1.75,0.5",
    "cagr": 0.677874,
