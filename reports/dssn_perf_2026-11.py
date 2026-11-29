@@ -162,11 +162,15 @@ def knobs_html(ctx, P):
 """
 
 
-def build(name, sub, note, s, out, extra=""):
+def build(name, sub, note, s, out, extra="", meta=None, unit="칸", head="SOXL", cap=None, foot=None):
+    """meta · unit · head · cap · foot 는 다른 전략(만능 스위치 등) 장표용 — 비우면 DSS 기본값"""
+    CAP_ = CAP if cap is None else cap
+    meta = meta or f"{T0} — {s['end']} · {s['n']:,}거래일 · 초기 자산 {money(CAP_)} · 2011년부터 이어서 운용 · 종가 기준 · 수수료 0.04% + SEC 0.00278%"
+    foot = foot or "과거 종가로 계산한 백테스트입니다. 세금 · 체결 오차 · 호가 영향은 빠져 있어 실전에서 기대할 값이 아닙니다. 배포 엔진은 바꾸지 않은 실험용 시뮬레이터 결과입니다."
     kp = lambda lab, val, cap, cls="": f"<div class='kp'><span>{lab}</span><b class='{cls}'>{val}</b><small>{cap}</small></div>"
     row = lambda title, cells: f"<div class='band'>{title}</div><div class='kps'>{''.join(cells)}</div>"
     k = "".join([
-        row("대표 지표", [kp("기간 수익률", f"{(s['g'] - 1) * 100:+,.1f}%", "수수료 차감 후 누적"), kp("CAGR", f"{s['cagr']:+.2f}%", "거래일 ÷ 252 기준 연복리"),
+        row("대표 지표", [kp("기간 수익률", f"{(s['g'] - 1) * 100:+,.1f}%", "수수료 차감 후 누적"), kp("CAGR", f"{s['cagr']:+.2f}%", s.get("cagr_cap", "거래일 ÷ 252 기준 연복리")),
                       kp("Calmar", f"{s['calmar']:.2f}", "최대낙폭 대비 수익"), kp("Sharpe", f"{s['sharpe']:.2f}", "전체 일수익 변동 기준"),
                       kp("Sortino", f"{s['sortino']:.2f}", f"목표 0% · 연 하방편차 {s['dsd']:.1f}%")]),
         row("낙폭과 회복", [kp("최대낙폭 · MDD", f"{s['mdd']:.2f}%", f"{s['mddpk'][0]} 고점 → {s['tr'][0]} 저점", "neg"), kp("평균 DD", f"{s['add']:.2f}%", "모든 거래일 종가 낙폭 평균", "neg"),
@@ -176,9 +180,9 @@ def build(name, sub, note, s, out, extra=""):
                               kp("일승률", f"{s['dwin'] / s['n'] * 100:.1f}%", f"수익 일 {s['dwin']:,} / {s['n']:,}거래일"),
                               kp("언더워터 비율", f"{s['uwdays'] / s['n'] * 100:.1f}%", f"전고점 미달 {s['uwdays']:,} / {s['n']:,}거래일", "neg"),
                               kp("보유일 비율", f"{s['hold'] / s['n'] * 100:.1f}%", f"종가 보유 {s['hold']:,} / {s['n']:,}거래일")]),
-        row("거래 효율", [kp("실현 수익 팩터", f"{s['pf']:.2f}", "청산한 칸 · 달러 기준"), kp("손익비", f"{s['payoff']:.2f}", f"청산한 칸 · 수익률 기준 (승률 {s['twin']:.1f}%)"),
+        row("거래 효율", [kp("실현 수익 팩터", f"{s['pf']:.2f}", f"청산한 {unit} · 달러 기준"), kp("손익비", f"{s['payoff']:.2f}", f"청산한 {unit} · 수익률 기준 (승률 {s['twin']:.1f}%)"),
                       kp("평균 이익 거래", f"{s['wavg']:+.2f}%", "이익 거래 수익률 평균", "pos"), kp("평균 손실 거래", f"{s['lavg']:.2f}%", "손실 거래 수익률 평균", "neg"),
-                      kp("평균 보유 기간", f"{s['tdays']:.1f}일", "청산한 칸 · 달력일")])])
+                      kp("평균 보유 기간", f"{s['tdays']:.1f}일", f"청산한 {unit} · 달력일")])])
     # 월별 표
     ys = {r["y"]: r for r in s["yrows"]}
     mh = "<tr><th>연도</th>" + "".join(f"<th>{m}월</th>" for m in range(1, 13)) + "<th>Year</th><th>MDD</th></tr>"
@@ -221,13 +225,13 @@ tr.avg td{{border-top:1px solid var(--line);font-weight:700}}table.yt{{border-sp
 .sum{{font-size:13.5px;color:var(--ink2)}}.sum b{{color:var(--ink)}}
 td.l,th.l{{text-align:left;white-space:normal;color:var(--ink2)}}th small,td small{{font-weight:400;color:var(--mut)}}code{{font:12px ui-monospace,Consolas,monospace;background:var(--band);padding:1px 5px;border-radius:4px}}
 </style></head><body><main>
-<header><h1>SOXL · {name}</h1><span>전체 기간 백테스트 성과</span></header>
-<p class="meta">{T0} — {s['end']} · {s['n']:,}거래일 · 초기 자산 {money(CAP)} · 2011년부터 이어서 운용 · 종가 기준 · 수수료 0.04% + SEC 0.00278%</p>
+<header><h1>{head} · {name}</h1><span>전체 기간 백테스트 성과</span></header>
+<p class="meta">{meta}</p>
 <p class="meta">{sub}</p>
 {note}
 
 <h2>자산과 고점 회복</h2>
-<div class="hd"><h3>자산 곡선<small>계좌의 종가 평가액 · 로그 눈금 (한 칸 = 10배)</small></h3><b>시작 {money(CAP)} → 기말 {money(s['last'])}</b></div>
+<div class="hd"><h3>자산 곡선<small>계좌의 종가 평가액 · 로그 눈금 (한 칸 = 10배)</small></h3><b>시작 {money(CAP_)} → 기말 {money(s['last'])}</b></div>
 <div class="chart" id="c_eq"></div>
 <div class="hd"><h3 class="r">고점 대비 낙폭<small>0% 는 종가 고점에 도달한 날</small></h3><b class="r">최대낙폭 {s['mdd']:.2f}% · {s['tr'][0]}</b></div>
 <div class="chart" id="c_dd"></div>
@@ -251,9 +255,9 @@ td.l,th.l{{text-align:left;white-space:normal;color:var(--ink2)}}th small,td sma
  · 최근 최고점 <b>{s['pk'][0]} {money(s['pk'][1])}</b> · 기말 고점 대비 <b class="{'neg' if s['ddnow'] < 0 else ''}">{s['ddnow']:.2f}%</b> · {'미회복 (진행 중) ' + str(s['uwnow']) + '거래일' if s['uwnow'] else '고점 갱신 중'}</p>
 
 <h2>거래 요약</h2>
-<p class="sum">매수 <b>{s['buys']:,}회</b> · 매도 <b>{s['sells']:,}회</b> · 칸 승률 <b>{s['twin']:.1f}%</b> · 누적 수수료 <b>{money(s['fees'])}</b></p>
+<p class="sum">매수 <b>{s['buys']:,}회</b> · 매도 <b>{s['sells']:,}회</b> · {unit} 승률 <b>{s['twin']:.1f}%</b> · 누적 수수료 <b>{money(s['fees'])}</b></p>
 {extra}
-<p class="cap">과거 종가로 계산한 백테스트입니다. 세금 · 체결 오차 · 호가 영향은 빠져 있어 실전에서 기대할 값이 아닙니다. 배포 엔진은 바꾸지 않은 실험용 시뮬레이터 결과입니다.</p>
+<p class="cap">{foot}</p>
 </main>
 <script>
 const D = {json.dumps(data)};
