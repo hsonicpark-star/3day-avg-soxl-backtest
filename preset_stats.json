@@ -1,295 +1,295 @@
 {
- "generated": "2026-11-30T09:12Z",
+ "generated": "2026-12-01T16:47Z",
  "basis": "초기 $10,000 · 종가 체결 가정 · 각 전략의 앱 엔진·가격 기준과 동일",
  "items": {
   "avg/SOXL/⚖️ 균형형": {
    "sig": "a_buy=-0.005|a_sell=0.0095|divisions=4.0|n_days=2.0|sell_ratio=100.0",
-   "cagr": 0.388059,
+   "cagr": 0.387835,
    "mdd": -0.611521,
-   "calmar": 0.6346,
+   "calmar": 0.6342,
    "start": "2010-03-15",
-   "end": "2026-11-27",
+   "end": "2026-11-30",
    "win": 0.826
   },
   "avg/SOXL/🚀 공격형": {
    "sig": "a_buy=-0.0055|a_sell=0.00875|divisions=3.0|n_days=2.0|sell_ratio=100.0",
-   "cagr": 0.410383,
-   "mdd": -0.734622,
-   "calmar": 0.5586,
+   "cagr": 0.410145,
+   "mdd": -0.734619,
+   "calmar": 0.5583,
    "start": "2010-03-15",
-   "end": "2026-11-27",
+   "end": "2026-11-30",
    "win": 0.7909
   },
   "avg/SOXL/🛡️ 안정형 ⭐": {
    "sig": "a_buy=-0.0065|a_sell=0.0075|divisions=5.0|n_days=2.0|sell_ratio=100.0",
-   "cagr": 0.341538,
-   "mdd": -0.523421,
-   "calmar": 0.6525,
+   "cagr": 0.341343,
+   "mdd": -0.523429,
+   "calmar": 0.6521,
    "start": "2010-03-15",
-   "end": "2026-11-27",
+   "end": "2026-11-30",
    "win": 0.8227
   },
   "avg/SOXL/🪨 Ultra-Safe형": {
    "sig": "a_buy=-0.01275|a_sell=0.0075|divisions=7.0|n_days=2.0|sell_ratio=100.0",
-   "cagr": 0.237864,
+   "cagr": 0.237734,
    "mdd": -0.369946,
-   "calmar": 0.643,
+   "calmar": 0.6426,
    "start": "2010-03-15",
-   "end": "2026-11-27",
+   "end": "2026-11-30",
    "win": 0.8223
   },
   "avg/TQQQ/⚖️ 균형형": {
    "sig": "a_buy=-0.0125|a_sell=0.0175|divisions=5.0|n_days=2.0|sell_ratio=100.0",
-   "cagr": 0.275706,
+   "cagr": 0.275555,
    "mdd": -0.258305,
-   "calmar": 1.0674,
+   "calmar": 1.0668,
    "start": "2010-02-16",
-   "end": "2026-11-27",
+   "end": "2026-11-30",
    "win": 0.8605
   },
   "avg/TQQQ/📈 RSI 모드형": {
    "sig": "a_buy=-0.0125|a_sell=0.0175|divisions=5.0|n_days=2.0|rsi_mode=1.0|sell_ratio=100.0|up_a_buy=-0.01|up_a_sell=0.0275",
-   "cagr": 0.343587,
+   "cagr": 0.343393,
    "mdd": -0.258379,
-   "calmar": 1.3298,
+   "calmar": 1.329,
    "start": "2010-02-16",
-   "end": "2026-11-27",
+   "end": "2026-11-30",
    "win": 0.8425,
    "note": "RSI 모드 반영"
   },
   "avg/USD/⚖️ 균형형": {
    "sig": "a_buy=-0.0111|a_sell=0.0063|divisions=4.0|n_days=2.0|sell_ratio=100.0",
-   "cagr": 0.303488,
+   "cagr": 0.303321,
    "mdd": -0.368191,
-   "calmar": 0.8243,
+   "calmar": 0.8238,
    "start": "2010-01-06",
-   "end": "2026-11-27",
+   "end": "2026-11-30",
    "win": 0.8487
   },
   "avg/USD/🚀 공격형": {
    "sig": "a_buy=-0.0088|a_sell=0.0063|divisions=4.0|n_days=2.0|sell_ratio=100.0",
-   "cagr": 0.316356,
-   "mdd": -0.373513,
-   "calmar": 0.847,
+   "cagr": 0.316181,
+   "mdd": -0.373503,
+   "calmar": 0.8465,
    "start": "2010-01-06",
-   "end": "2026-11-27",
+   "end": "2026-11-30",
    "win": 0.8457
   },
   "avg/USD/🛡️ 안정형 ⭐": {
    "sig": "a_buy=-0.0111|a_sell=0.0063|divisions=5.0|n_days=2.0|sell_ratio=100.0",
-   "cagr": 0.267822,
+   "cagr": 0.267676,
    "mdd": -0.304232,
-   "calmar": 0.8803,
+   "calmar": 0.8798,
    "start": "2010-01-06",
-   "end": "2026-11-27",
+   "end": "2026-11-30",
    "win": 0.8602
   },
   "dss/SOXL/⚖️ 균형형": {
    "sig": "ag_buy=3.6|ag_div=8.0|ag_hold=7.0|ag_sell=6.0|fee_rate=0.04|lcr=21.0|pcr=72.0|renewal_period=10.0|sf_buy=3.5|sf_div=7.0|sf_hold=35.0|sf_sell=1.8",
-   "cagr": 0.63911,
+   "cagr": 0.645207,
    "mdd": -0.549736,
-   "calmar": 1.1626,
+   "calmar": 1.1737,
    "start": "2010-03-12",
-   "end": "2026-11-27"
+   "end": "2026-11-30"
   },
   "dss/SOXL/🌋 공격형V": {
    "sig": "ag_buy=3.15|ag_div=7.0|ag_hold=8.0|ag_sell=3.75|fee_rate=0.04|lcr=20.0|pcr=75.0|renewal_period=10.0|sf_buy=3.3|sf_div=7.0|sf_hold=38.0|sf_sell=1.8|vreg=1",
-   "cagr": 0.626348,
+   "cagr": 0.629051,
    "mdd": -0.425036,
-   "calmar": 1.4736,
+   "calmar": 1.48,
    "start": "2010-03-12",
-   "end": "2026-11-27"
+   "end": "2026-11-30"
   },
   "dss/SOXL/🌋 공격형V6": {
    "sig": "ag_buy=3.15|ag_div=6.0|ag_hold=8.0|ag_sell=3.75|fee_rate=0.04|lcr=20.0|pcr=75.0|renewal_period=10.0|sf_buy=3.3|sf_div=6.0|sf_hold=38.0|sf_sell=1.8|vreg=1",
-   "cagr": 0.687235,
+   "cagr": 0.690073,
    "mdd": -0.43858,
-   "calmar": 1.567,
+   "calmar": 1.5734,
    "start": "2010-03-12",
-   "end": "2026-11-27"
+   "end": "2026-11-30"
   },
   "dss/SOXL/🎭 양면형W": {
    "sig": "ag_buy=3.15|ag_div=7.0|ag_hold=8.0|ag_sell=3.75|ag_w=0,4.75,0.25,0.417,0.583,0.75,2.25|fee_rate=0.04|lcr=20.0|pcr=75.0|renewal_period=10.0|sf_buy=3.3|sf_div=8.0|sf_hold=38.0|sf_sell=1.8|sf_w=0,2.5,1,1.188,1.375,1.562,1.75,0.5",
-   "cagr": 0.690972,
+   "cagr": 0.698284,
    "mdd": -0.611035,
-   "calmar": 1.1308,
+   "calmar": 1.1428,
    "start": "2010-03-12",
-   "end": "2026-11-27"
+   "end": "2026-11-30"
   },
   "dss/SOXL/🎯 보초형W": {
    "sig": "ag_buy=3.15|ag_div=8.0|ag_hold=8.0|ag_sell=3.75|ag_w=0,4,1.25,1.25,1.25,1.25,1.25,1|fee_rate=0.04|lcr=20.0|pcr=75.0|renewal_period=10.0|sf_buy=3.3|sf_div=8.0|sf_hold=38.0|sf_sell=1.8|sf_w=0,4,1.25,1.25,1.25,1.25,1.25,1",
-   "cagr": 0.665636,
+   "cagr": 0.672986,
    "mdd": -0.626817,
-   "calmar": 1.0619,
+   "calmar": 1.0737,
    "start": "2010-03-12",
-   "end": "2026-11-27"
+   "end": "2026-11-30"
   },
   "dss/SOXL/🔬 sonic형": {
    "sig": "ag_buy=2.9|ag_div=7.0|ag_hold=6.0|ag_sell=6.5|fee_rate=0.04|lcr=20.0|pcr=65.0|renewal_period=12.0|sf_buy=3.3|sf_div=7.0|sf_hold=36.0|sf_sell=1.8",
-   "cagr": 0.547775,
+   "cagr": 0.552604,
    "mdd": -0.525665,
-   "calmar": 1.0421,
+   "calmar": 1.0512,
    "start": "2010-03-12",
-   "end": "2026-11-27"
+   "end": "2026-11-30"
   },
   "dss/SOXL/🚀 공격형": {
    "sig": "ag_buy=3.15|ag_div=7.0|ag_hold=8.0|ag_sell=3.75|fee_rate=0.04|lcr=20.0|pcr=75.0|renewal_period=10.0|sf_buy=3.3|sf_div=7.0|sf_hold=38.0|sf_sell=1.8",
-   "cagr": 0.640642,
+   "cagr": 0.647164,
    "mdd": -0.580218,
-   "calmar": 1.1041,
+   "calmar": 1.1154,
    "start": "2010-03-12",
-   "end": "2026-11-27"
+   "end": "2026-11-30"
   },
   "dss/SOXL/🛡️ 안정형 ⭐": {
    "sig": "ag_buy=2.77|ag_div=7.0|ag_hold=8.0|ag_sell=3.06|fee_rate=0.04|lcr=20.0|pcr=70.0|renewal_period=10.0|sf_buy=4.91|sf_div=7.0|sf_hold=36.0|sf_sell=0.9",
-   "cagr": 0.563896,
+   "cagr": 0.56785,
    "mdd": -0.503339,
-   "calmar": 1.1203,
+   "calmar": 1.1282,
    "start": "2010-03-12",
-   "end": "2026-11-27"
+   "end": "2026-11-30"
   },
   "dss/SOXL/🧱 철벽형W": {
    "sig": "ag_buy=3.55|ag_div=7.0|ag_hold=6.0|ag_sell=4.9|ag_w=0,4,0.5,0.667,0.833,1,2.5|fee_rate=0.04|lcr=20.0|pcr=65.0|renewal_period=17.0|sf_buy=2.8|sf_div=8.0|sf_hold=42.0|sf_sell=1.9|sf_w=0,3.5,1.5,1.562,1.625,1.688,1.75,0.5",
-   "cagr": 0.540372,
+   "cagr": 0.546473,
    "mdd": -0.561262,
-   "calmar": 0.9628,
+   "calmar": 0.9737,
    "start": "2010-03-12",
-   "end": "2026-11-27"
+   "end": "2026-11-30"
   },
   "dual/SOXL/⚖️ 균형형 (전차셋)": {
    "sig": "ag_buy=0.5|ag_div=5.0|ag_hold_alpha=2.0|ag_sell_alpha=0.4|sf_buy1=-0.6|sf_buy2=5.5|sf_div=5.0|sf_hold=8.0|sf_ma_base=3.0|sf_sell=0.7|sf_weights=6,13,20,27,34",
-   "cagr": 0.751514,
+   "cagr": 0.750775,
    "mdd": -0.587013,
-   "calmar": 1.2802,
+   "calmar": 1.279,
    "start": "2016-01-04",
-   "end": "2026-11-27",
+   "end": "2026-11-30",
    "note": "원전략 실제모드"
   },
   "dual/SOXL/🚀 공격형 (로케트셋)": {
    "sig": "ag_buy=8.0|ag_div=6.0|ag_hold_alpha=2.0|ag_sell_alpha=0.4|sf_buy1=-0.6|sf_buy2=5.5|sf_div=5.0|sf_hold=8.0|sf_ma_base=3.0|sf_sell=0.7|sf_weights=6,13,20,27,34",
-   "cagr": 0.852139,
+   "cagr": 0.851279,
    "mdd": -0.587767,
-   "calmar": 1.4498,
+   "calmar": 1.4483,
    "start": "2016-01-04",
-   "end": "2026-11-27",
+   "end": "2026-11-30",
    "note": "원전략 실제모드"
   },
   "dual/SOXL/🚁 헬기셋개선": {
    "sig": "ag_buy=8.0|ag_div=8.0|ag_hold_alpha=2.0|ag_sell_alpha=0.35|sf_buy1=-0.6|sf_buy2=6.0|sf_div=5.0|sf_hold=8.0|sf_ma_base=3.0|sf_sell=0.7|sf_weights=3,11,20,29,37",
-   "cagr": 0.740624,
+   "cagr": 0.739897,
    "mdd": -0.493549,
-   "calmar": 1.5006,
+   "calmar": 1.4991,
    "start": "2016-01-04",
-   "end": "2026-11-27",
+   "end": "2026-11-30",
    "note": "원전략 실제모드"
   },
   "dual/SOXL/🛡️ 안정형 (헬기셋)": {
    "sig": "ag_buy=0.5|ag_div=6.0|ag_hold_alpha=2.0|ag_sell_alpha=0.4|sf_buy1=-0.6|sf_buy2=5.5|sf_div=5.0|sf_hold=8.0|sf_ma_base=3.0|sf_sell=0.7|sf_weights=6,13,20,27,34",
-   "cagr": 0.680613,
+   "cagr": 0.679956,
    "mdd": -0.533865,
-   "calmar": 1.2749,
+   "calmar": 1.2736,
    "start": "2016-01-04",
-   "end": "2026-11-27",
+   "end": "2026-11-30",
    "note": "원전략 실제모드"
   },
   "dual/SOXL/🧘 최적안정": {
    "sig": "ag_buy=8.0|ag_div=10.0|ag_hold_alpha=2.0|ag_sell_alpha=0.4|sf_buy1=-0.6|sf_buy2=5.5|sf_div=5.0|sf_hold=8.0|sf_ma_base=3.0|sf_sell=0.7|sf_weights=3,11,20,29,37",
-   "cagr": 0.635112,
+   "cagr": 0.634507,
    "mdd": -0.446848,
-   "calmar": 1.4213,
+   "calmar": 1.42,
    "start": "2016-01-04",
-   "end": "2026-11-27",
+   "end": "2026-11-30",
    "note": "원전략 실제모드"
   },
   "iuo/SOXL/⚖️ 균형형": {
    "sig": "buy1_pct=-1.0|buy2_pct=-11.0|divisions=6.0|first_buy_ratio=35.0|max_add_buys=7.0|moc_days=24.0|sell_pct=6.0",
-   "cagr": 0.505014,
+   "cagr": 0.504551,
    "mdd": -0.743749,
-   "calmar": 0.679,
+   "calmar": 0.6784,
    "start": "2015-12-31",
-   "end": "2026-11-27",
+   "end": "2026-11-30",
    "win": 0.7703
   },
   "iuo/SOXL/🚀 공격형": {
    "sig": "buy1_pct=-1.0|buy2_pct=-11.0|divisions=6.0|first_buy_ratio=40.0|max_add_buys=7.0|moc_days=24.0|sell_pct=6.0",
-   "cagr": 0.54408,
+   "cagr": 0.543575,
    "mdd": -0.761036,
-   "calmar": 0.7149,
+   "calmar": 0.7143,
    "start": "2015-12-31",
-   "end": "2026-11-27",
+   "end": "2026-11-30",
    "win": 0.774
   },
   "iuo/SOXL/🛡️ 안정형 ⭐": {
    "sig": "buy1_pct=-1.0|buy2_pct=-11.0|divisions=6.0|first_buy_ratio=25.0|max_add_buys=7.0|moc_days=24.0|sell_pct=6.0",
-   "cagr": 0.359178,
+   "cagr": 0.358864,
    "mdd": -0.566208,
-   "calmar": 0.6344,
+   "calmar": 0.6338,
    "start": "2015-12-31",
-   "end": "2026-11-27",
+   "end": "2026-11-30",
    "win": 0.7679
   },
   "stdev/SOXL/Sonic형": {
    "sig": "divisions=3.0|k_buy=0.55|k_sell=0.45|renewal=3.0|sell_ratio=95.0|sigma_period=2.0",
-   "cagr": 0.596279,
+   "cagr": 0.59614,
    "mdd": -0.671114,
-   "calmar": 0.8885,
+   "calmar": 0.8883,
    "start": "2010-03-11",
-   "end": "2026-11-27",
-   "win": 0.8409
+   "end": "2026-11-30",
+   "win": 0.841
   },
   "stdev/SOXL/Ultra-Safe형": {
    "sig": "divisions=7.0|k_buy=0.9|k_sell=0.55|renewal=7.0|sell_ratio=85.0|sigma_period=2.0",
-   "cagr": 0.37734,
+   "cagr": 0.377461,
    "mdd": -0.501971,
-   "calmar": 0.7517,
+   "calmar": 0.752,
    "start": "2010-03-11",
-   "end": "2026-11-27",
-   "win": 0.8425
+   "end": "2026-11-30",
+   "win": 0.8426
   },
   "stdev/SOXL/공격형": {
    "sig": "divisions=3.0|k_buy=0.7|k_sell=0.5|renewal=3.0|sell_ratio=80.0|sigma_period=2.0",
-   "cagr": 0.665961,
+   "cagr": 0.666703,
    "mdd": -0.6808,
-   "calmar": 0.9782,
+   "calmar": 0.9793,
    "start": "2010-03-11",
-   "end": "2026-11-27",
-   "win": 0.8161
+   "end": "2026-11-30",
+   "win": 0.8162
   },
   "stdev/SOXL/공격형V": {
    "sig": "divisions=3.0|k_buy=0.7|k_sell=0.5|renewal=3.0|sell_ratio=80.0|sigma_period=2.0|vreg=1",
-   "cagr": 0.632481,
+   "cagr": 0.632089,
    "mdd": -0.573208,
-   "calmar": 1.1034,
+   "calmar": 1.1027,
    "start": "2010-03-11",
-   "end": "2026-11-27",
+   "end": "2026-11-30",
    "win": 0.8108
   },
   "stdev/SOXL/균형형": {
    "sig": "divisions=4.0|k_buy=0.9|k_sell=0.5|renewal=4.0|sell_ratio=80.0|sigma_period=2.0",
-   "cagr": 0.600386,
-   "mdd": -0.607933,
-   "calmar": 0.9876,
+   "cagr": 0.600916,
+   "mdd": -0.607932,
+   "calmar": 0.9885,
    "start": "2010-03-11",
-   "end": "2026-11-27",
-   "win": 0.8235
+   "end": "2026-11-30",
+   "win": 0.8236
   },
   "stdev/SOXL/균형형V": {
    "sig": "divisions=4.0|k_buy=0.9|k_sell=0.5|renewal=4.0|sell_ratio=80.0|sigma_period=2.0|vreg=1",
-   "cagr": 0.575357,
-   "mdd": -0.484903,
-   "calmar": 1.1865,
+   "cagr": 0.575005,
+   "mdd": -0.484904,
+   "calmar": 1.1858,
    "start": "2010-03-11",
-   "end": "2026-11-27",
+   "end": "2026-11-30",
    "win": 0.8203
   },
   "stdev/SOXL/안정형": {
    "sig": "divisions=5.0|k_buy=0.9|k_sell=0.5|renewal=5.0|sell_ratio=90.0|sigma_period=2.0",
-   "cagr": 0.492361,
+   "cagr": 0.492351,
    "mdd": -0.581716,
    "calmar": 0.8464,
    "start": "2010-03-11",
-   "end": "2026-11-27",
-   "win": 0.844
+   "end": "2026-11-30",
+   "win": 0.8441
   }
  }
 }
