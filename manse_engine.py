@@ -152,6 +152,7 @@ class ManseParams:
     mom_high: float = 0.09         # 천장 경계 (ROC > 이 값 → 천장)
     tier_method: str = "보유"      # 티어계산 방식: 보유 / 빈자리
     min_one_share: bool = False    # 1회시드로 1주도 못 사면 1주는 산다 (예수금 한도 · 앱 전용 옵션)
+    zero_share_hold: bool = False  # 1회시드로 1주도 못 사면 0주 체결로 보고 티어만 넘긴다 (앱 전용)
 
     # ── 구간별 파라미터 ──
     levels: dict = field(default_factory=dict)   # {"바닥": LevelParam, ...}
@@ -522,7 +523,7 @@ def run_backtest(prices: dict, p: ManseParams, start=None, end=None,
         bid = None
         if seed is not None and seed > 0:
             odp = floor2(c_prev * (1.0 + tp.buy_gap))
-            if odp > seed:
+            if odp > seed and not p.zero_share_hold:
                 bid = None
             elif lp.no_buy_on_sell_day:
                 wt = [ps["sell_target"] for ps in active]
@@ -539,12 +540,14 @@ def run_backtest(prices: dict, p: ManseParams, start=None, end=None,
         # ── 체결 (AI / AJ) ──
         buy_px = None
         qty = 0
-        if bid is not None and seed is not None and seed >= c and bid >= c and c > 0:
+        if (bid is not None and seed is not None and bid >= c and c > 0
+                and (seed >= c or p.zero_share_hold)):
             buy_px = c
-            qty = calc_qty(seed, bid, c, tier, lp, p)
+            qty = calc_qty(seed, bid, c, tier, lp, p) if seed >= c else 0
             if qty <= 0:
-                buy_px = None
                 qty = 0
+                if not p.zero_share_hold:
+                    buy_px = None      # 0주 체결(티어 통과)은 옵션일 때만
 
         buy_amt = buy_fee = 0.0
         new_pos = None
@@ -720,7 +723,7 @@ def _light_metrics(total_arr, positions, p: ManseParams, dates) -> dict:
     peak = np.maximum.accumulate(total_arr)
     mdd = float((total_arr / np.where(peak == 0, np.nan, peak) - 1.0).min())
 
-    pnl = [ps["pnl"] for ps in positions if ps["pnl"] is not None]
+    pnl = [ps["pnl"] for ps in positions if ps["pnl"] is not None and ps["qty"] > 0]
     cnt = len(pnl)
     wins = [x for x in pnl if x > 0]
     loss = [x for x in pnl if x < 0]
@@ -751,7 +754,8 @@ def _calc_metrics(df: pd.DataFrame, trades: pd.DataFrame,
     dd = total / peak - 1.0
     mdd = float(dd.min()) if len(dd) else 0.0
 
-    closed = trades[trades["실현손익"].notna()] if len(trades) else trades
+    closed = (trades[trades["실현손익"].notna() & (trades["수량"] > 0)]
+              if len(trades) else trades)
     cnt = len(closed)
     wins = closed[closed["실현손익"] > 0] if cnt else closed
     loss = closed[closed["실현손익"] < 0] if cnt else closed
@@ -783,7 +787,7 @@ def _calc_metrics(df: pd.DataFrame, trades: pd.DataFrame,
 def _calc_breakdown(trades: pd.DataFrame):
     if trades is None or len(trades) == 0:
         return pd.DataFrame(), pd.DataFrame()
-    closed = trades[trades["실현손익"].notna()]
+    closed = trades[trades["실현손익"].notna() & (trades["수량"] > 0)]
     if closed.empty:
         return pd.DataFrame(), pd.DataFrame()
 
@@ -974,6 +978,8 @@ def build_order_plan(prices: dict, p: ManseParams, bt_result: dict = None,
         """
         nd = nxt.normalize()
         for h in held:
+            if not h.get("qty"):
+                continue          # 0주 체결(티어 통과) 자리 — 팔 주식 없음
             stop = _stop_ts(h)
             is_moc = stop is not None and stop <= nd
             tier = h.get("tier")
@@ -1017,7 +1023,7 @@ def build_order_plan(prices: dict, p: ManseParams, bt_result: dict = None,
         seed = odp            # 백테스트와 같은 규칙: 1주는 산다
     bid = odp
     note = ""
-    if odp > seed:
+    if odp > seed and not p.zero_share_hold:
         bid = None
         note = "1회 시드로 1주도 살 수 없음"
     elif lp.no_buy_on_sell_day:
@@ -1035,6 +1041,12 @@ def build_order_plan(prices: dict, p: ManseParams, bt_result: dict = None,
     out["1회시드"] = seed
     out["매수주문가"] = bid
     out["note"] = note
+    if bid is not None and p.zero_share_hold and bid > seed:
+        # 실제 주문 없음 — 종가가 주문가 이하면 0주 체결로 보고 다음 날 다음 티어로
+        out["예상수량"] = 0
+        out["note"] = (f"티어{tier} 시드 ${seed:,.2f} < 1주 — 주문 없음 "
+                       f"(종가 ≤ ${bid:,.2f} 이면 0주 체결로 티어 통과)")
+        bid = None
     if bid is not None:
         est_qty = calc_qty(seed, bid, bid, tier, lp, p)
         out["예상수량"] = est_qty

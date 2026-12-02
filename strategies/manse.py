@@ -406,6 +406,10 @@ def render_sidebar() -> dict:
         "최소 1주 매수", value=bool(p.min_one_share), key="ms_min1",
         help="1회 시드로 1주도 못 사면 (예수금 안에서) 1주는 산다. 비중이 아주 작은 "
              "'스위치' 티어가 계좌 크기와 무관하게 다음 티어로 넘어가게 한다.")
+    p.zero_share_hold = st.checkbox(
+        "1주 미만은 0주 체결 (티어만 통과)", value=bool(p.zero_share_hold), key="ms_zero0",
+        help="1회 시드로 1주도 못 사면 실제 주문 없이, 종가가 주문가 이하인 날 0주 체결로 보고 "
+             "다음 티어로 넘어간다. 0.001% 같은 '스위치' 티어용. 최소 1주 매수를 함께 켜면 1주 매수가 먼저 적용된다.")
 
     st.markdown("---")
 
@@ -1818,6 +1822,28 @@ _MANSE_PRESETS = [
                      (0.096, -0.06, 0.14, 92)]),
         },
     },
+    {
+        "label": "📐 이평-2T-as",
+        "help": ("이평선(QQQ 120일 · 바닥 -0.5% · 천장 6%) 2티어 — 1티어 0.001% 스위치 + 0주 체결 통과\n"
+                 "SOXL 2016~2026-12 Calmar 4.37 · CAGR 149.9% · MDD -34.3% (2016~2024 만 보면 3.49)\n"
+                 "⚠️ 이평일수·천장경계·중간 매수목표가 뾰족한 봉우리 — 값 그대로 쓸 것"),
+        "mode_basis": "이평선",
+        "profit_comp": 0.67, "loss_comp": 0.44, "renew_cycle": 1,
+        "extra_range": -0.20, "order_type": "추가 주문 건수 고정",
+        "extra_step": 2, "extra_count": 4,
+        "ma_ticker": "QQQ", "ma_days": 120, "ma_low": -0.005, "ma_high": 0.06,
+        "center_ticker": "QQQ", "center_low": 0.055, "center_high": 0.17,
+        "rsi_ticker": "QQQ", "rsi_period": 14, "rsi_low": 40.0, "rsi_high": 65.0,
+        "tier_method": "보유", "min_one_share": False, "zero_share_hold": True,
+        "levels": {
+            "바닥": (2, False, False, True,
+                    [(0.00001, 0.045, 0.01, 25), (0.99999, 0.045, 0.03, 1)]),
+            "중간": (2, False, False, True,
+                    [(0.00001, 0.05, 0.075, 21), (0.99999, 0.065, 0.0001, 1)]),
+            "천장": (2, False, False, True,
+                    [(0.00001, 0.01, 0.01, 17), (0.99999, 0.07, 0.025, 1)]),
+        },
+    },
 ]
 
 
@@ -1831,6 +1857,7 @@ def preset_to_params(pre: dict, ticker: str = "SOXL",
               "center_ticker", "center_low", "center_high",
               "rsi_ticker", "rsi_period", "rsi_low", "rsi_high",
               "mom_ticker", "mom_days", "mom_low", "mom_high", "min_one_share",
+              "zero_share_hold",
               "tier_method"):
         if k in pre:
             setattr(p, k, pre[k])
@@ -2434,6 +2461,9 @@ def _render_account(name: str, acct: dict, cfg: dict, idx: int):
         p.min_one_share = s2.checkbox("최소 1주 매수", value=bool(p.min_one_share),
                                       key=f"ms_{sfx}_min1",
                                       help="시드로 1주도 못 사면 1주는 산다 (작은 비중 티어용)")
+        p.zero_share_hold = s2.checkbox("1주 미만 0주 체결", value=bool(p.zero_share_hold),
+                                        key=f"ms_{sfx}_zero0",
+                                        help="시드로 1주도 못 사면 주문 없이 0주 체결로 보고 티어만 넘긴다")
         if p.mode_basis == "이평선":
             p.ma_ticker = s3.text_input("이평선 종목", p.ma_ticker,
                                         key=f"ms_{sfx}_mtk").upper()
