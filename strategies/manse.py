@@ -1824,7 +1824,7 @@ _MANSE_PRESETS = [
     },
     {
         "label": "📐 이평-2T-as",
-        "help": ("이평선(QQQ 120일 · 바닥 -0.5% · 천장 6%) 2티어 — 1티어 0.001% 스위치 + 0주 체결 통과\n"
+        "help": ("이평선(QQQ 120일 · 바닥 -0.5% · 천장 6%) 2티어 — 1티어 0.001% 스위치 (1주 미만이어도 1주 매수)\n"
                  "SOXL 2016~2026-12 Calmar 4.37 · CAGR 149.9% · MDD -34.3% (2016~2024 만 보면 3.49)\n"
                  "⚠️ 이평일수·천장경계·중간 매수목표가 뾰족한 봉우리 — 값 그대로 쓸 것"),
         "mode_basis": "이평선",
@@ -1834,7 +1834,7 @@ _MANSE_PRESETS = [
         "ma_ticker": "QQQ", "ma_days": 120, "ma_low": -0.005, "ma_high": 0.06,
         "center_ticker": "QQQ", "center_low": 0.055, "center_high": 0.17,
         "rsi_ticker": "QQQ", "rsi_period": 14, "rsi_low": 40.0, "rsi_high": 65.0,
-        "tier_method": "보유", "min_one_share": False, "zero_share_hold": True,
+        "tier_method": "보유", "min_one_share": True, "zero_share_hold": False,
         "levels": {
             "바닥": (2, False, False, True,
                     [(0.00001, 0.045, 0.01, 25), (0.99999, 0.045, 0.03, 1)]),
