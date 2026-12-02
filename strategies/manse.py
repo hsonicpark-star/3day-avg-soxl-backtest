@@ -304,6 +304,14 @@ def _df_to_tiers(df: pd.DataFrame) -> list:
 # ══════════════════════════════════════════════════════════
 # 사이드바
 # ══════════════════════════════════════════════════════════
+_SB_PARAM_KEYS = {
+    "ms_basis", "ms_ctk", "ms_clo", "ms_chi", "ms_rtk", "ms_rper", "ms_rlo", "ms_rhi",
+    "ms_otk", "ms_oday", "ms_olo", "ms_ohi", "ms_mtk", "ms_mad", "ms_mlo", "ms_mhi",
+    "ms_tmeth", "ms_min1", "ms_zero0", "ms_pc", "ms_lc", "ms_renew",
+    "ms_ext", "ms_otype", "ms_ecnt", "ms_estep",
+}
+
+
 def render_sidebar() -> dict:
     cfg = _load_cfg()
 
@@ -311,6 +319,10 @@ def render_sidebar() -> dict:
 
     # ── 종목 ──
     _TK = ["SOXL", "TQQQ", "QLD", "USD", "직접입력"]
+    _ptk = st.session_state.pop("ms_sb_pending_tk", None)   # 프리셋 전용 종목으로 전환
+    if _ptk:
+        st.session_state["ms_tk_sel"] = _ptk if _ptk in _TK else "직접입력"
+        st.session_state["ms_tk_in"] = _ptk
     sel = st.selectbox("투자 종목", _TK, index=0, key="ms_tk_sel")
     if sel == "직접입력":
         ticker = st.text_input("티커 직접 입력", value="SOXL",
@@ -321,6 +333,32 @@ def render_sidebar() -> dict:
     saved = cfg.get(ticker, {})
     p = params_from_dict(saved.get("params")) if saved.get("params") else default_params()
     p.ticker = ticker
+    # 사이드바 '프리셋 불러오기'로 고른 값 (위젯 키를 비운 뒤 rerun 해서 화면에 반영)
+    _ov = st.session_state.get("ms_sb_override")
+    if _ov and _ov[0] == ticker:
+        p = params_from_dict(_ov[1])
+        p.ticker = ticker
+
+    _pl = [pr["label"] for pr in _MANSE_PRESETS]
+    c1, c2 = st.columns([3, 1])
+    _pi = c1.selectbox("📦 프리셋 불러오기", range(len(_pl)), format_func=lambda i: _pl[i],
+                       key="ms_sb_preset",
+                       help="고른 프리셋의 스위치·구간별·복리 설정으로 아래 값을 바꿉니다. "
+                            "기간·원금·수수료·데이터 소스는 그대로 둡니다.")
+    c2.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+    if c2.button("적용", key="ms_sb_preset_apply", use_container_width=True):
+        _pre = _MANSE_PRESETS[_pi]
+        _tk = _pre.get("ticker") or ticker
+        _q = preset_to_params(_pre, _tk, p.principal)
+        _q.fee, _q.sec_fee = p.fee, p.sec_fee
+        st.session_state["ms_sb_override"] = (_tk, params_to_dict(_q))
+        for _k in [k for k in list(st.session_state) if k in _SB_PARAM_KEYS
+                   or any(k.startswith(f"ms_{lv}_") for lv in LEVELS)]:
+            del st.session_state[_k]
+        if _tk != ticker:
+            st.session_state["ms_sb_pending_tk"] = _tk
+        st.rerun()
+    _match_slot = st.empty()   # 아래 위젯까지 반영한 뒤 채운다
 
     src = st.radio("📂 종가 데이터 소스", DATA_SOURCES,
                    index=DATA_SOURCES.index(
@@ -496,6 +534,10 @@ def render_sidebar() -> dict:
                                                value=int(p.extra_step),
                                                min_value=1, max_value=1000,
                                                step=1, key="ms_estep"))
+
+    _cur = _match_preset(p)
+    _match_slot.caption(f"현재 설정 = **{_cur}**" if _cur
+                        else "현재 설정 = 직접 수정한 값 (프리셋과 다름)")
 
     out = {
         "bt_ticker": ticker,
@@ -3637,8 +3679,13 @@ def render_intro_tab(params: dict):
 | 📉 이평선형 (1일) | 이평선 | **$2,872,676,172** | **123.50%** | -38.16% | 3.24 | 58.7% | 2,489 | 1.20 |
 | 📊 중심주가형 | 중심주가 | $447,106,358 | 98.42% | -34.70% | 2.84 | 57.1% | 2,800 | 1.09 |
 | 🌀 RSI형 | RSI | $1,124,382,119 | 110.48% | -38.99% | 2.83 | 55.4% | 2,782 | **1.40** |
+| 📐 이평-2T-as | 이평선 (120일) | $764,375,192 | 105.34% | **-34.33%** | 3.07 | 57.1% | 2,717 | **1.55** |
 
-**4종 모두 원본 시트로 전 구간(3,931 거래일) 검증 완료**되었습니다.
+**위쪽 4종은 원본 시트로 전 구간(3,931 거래일) 검증 완료**되었습니다.
+
+> 📐 **이평-2T-as** — 원본 시트 대조 없이 앱 엔진으로 계산한 값입니다. 2016년 이후만 보면 **Calmar 4.37** (CAGR 149.9% · MDD -34.3%).
+> 1티어는 비중 0.001% 스위치라 시드가 1주 값에 못 미쳐도 **1주를 사서** 2티어로 넘어갑니다.
+> ⚠️ 이평일수(120일)·천장 경계(6%)·중간 2티어 매수목표(6.5%)를 조금만 바꿔도 성과가 크게 떨어지는 **뾰족한 값**입니다 — 값 그대로 쓰고, 실운용은 소액·추적용으로 시작하세요.
 
 | 프리셋 (다른 조건) | 모드 | 최종자산 | CAGR | MDD | Calmar | 승률 | 거래 |
 |---|---|---|---|---|---|---|---|
