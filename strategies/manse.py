@@ -2432,7 +2432,7 @@ def render_ordersheet_tab(params: dict):
         pi = st.selectbox("파라미터 프리셋", range(len(_MANSE_PRESETS)),
                           format_func=lambda i: labels[i], index=0,
                           key="ms_new_acct_preset")
-        st.caption(_MANSE_PRESETS[pi]["help"])
+        _cap(_MANSE_PRESETS[pi]["help"])
         _pre_tk = _MANSE_PRESETS[pi].get("ticker")
         if _pre_tk and _pre_tk != (new_tk or "SOXL"):
             st.warning(f"이 프리셋은 **{_pre_tk}** 기준으로 검증된 값입니다. "
@@ -2512,7 +2512,7 @@ def _render_account(name: str, acct: dict, cfg: dict, idx: int):
                            format_func=lambda i: pre_labels[i], index=0,
                            key=f"ms_{sfx}_preset")
         if sel > 0:
-            st.caption(_MANSE_PRESETS[sel - 1]["help"])
+            _cap(_MANSE_PRESETS[sel - 1]["help"])
             if st.button(f"↩️ {pre_labels[sel]} 적용", key=f"ms_{sfx}_applypre",
                          use_container_width=True):
                 acct["params"] = params_to_dict(preset_to_params(
@@ -3711,6 +3711,20 @@ def render_intro_tab(params: dict):
     render_portfolio_section(params)
 
 
+def _tilde_safe(s: str) -> str:
+    """Streamlit 마크다운은 한 문단의 '~…~' 를 취소선으로 그린다 ('10~11월 … 2020~22').
+    물결표를 이스케이프해 날짜 범위가 그대로 보이게 한다."""
+    return str(s).replace("~", "\\~")
+
+
+def _md(s: str):
+    st.markdown(_tilde_safe(s))
+
+
+def _cap(s: str):
+    st.caption(_tilde_safe(s))
+
+
 def _preset_mode_txt(pre: dict) -> str:
     b = pre.get("mode_basis", "")
     if b == "이평선":
@@ -3762,14 +3776,14 @@ def _render_builtin_preset_stats():
         ends = [it["end"] for it in items if it]
         return max(ends) if ends else "—"
 
-    st.markdown("#### 📦 내장 프리셋 성과")
+    _md("#### 📦 내장 프리셋 성과")
     soxl = [x for x in _MANSE_PRESETS if not x.get("ticker")]
     srows = [(x["label"], _preset_mode_txt(x), _ps.get("manse", "SOXL", x)) for x in soxl]
-    st.caption(f"동일 조건 — SOXL · 원금 $10,000 · 2011-01-03 ~ {_end([r[2] for r in srows])} · "
+    _cap(f"동일 조건 — SOXL · 원금 $10,000 · 2011-01-03 ~ {_end([r[2] for r in srows])} · "
                "로컬 DB + 야후 최신분 (무조정 종가) · 평일 10:00 KST 자동 갱신")
-    st.markdown(_preset_stats_md(srows))
+    _md(_preset_stats_md(srows))
     if any(r[2] is None for r in srows):
-        st.caption("— 표시는 다음 자동 갱신 때 채워집니다 (프리셋 값을 바꾼 직후 등).")
+        _cap("— 표시는 다음 자동 갱신 때 채워집니다 (프리셋 값을 바꾼 직후 등).")
 
     _as = next((x for x in soxl if "2T-as" in x["label"]), None)
     _as_it = _ps.get("manse", "SOXL", _as) if _as else None
@@ -3777,7 +3791,7 @@ def _render_builtin_preset_stats():
     if _as_it and _as_it.get("cagr_2016") is not None and _as_it.get("mdd_2016"):
         _as16 = (f" 2016년 이후만 보면 **Calmar {_as_it['cagr_2016'] / abs(_as_it['mdd_2016']):.2f}** "
                  f"(CAGR {_as_it['cagr_2016'] * 100:.1f}% · MDD {_as_it['mdd_2016'] * 100:.1f}%).")
-    st.markdown(
+    _md(
         "> 📉 **2026년 10~11월 SOXL 급락** (10/5 164달러 → 11/20 31달러) 이후 기존 4종의 MDD가 -50~-72%로 커졌습니다.\n"
         "> 2026-08-20까지만 보면 이평선형(4일) MDD -35.86% · Calmar 3.40, 이평선형(1일) -38.16% · 3.24, "
         "중심주가형 -34.70% · 2.84, RSI형 -38.99% · 2.83 이었습니다.\n\n"
@@ -3799,11 +3813,11 @@ def _render_builtin_preset_stats():
             v = fixed_amount_variant(x)
             trows.append((x["label"] + " — 정액 (원본 시트 방식)", _preset_mode_txt(x),
                           _ps.get("manse", "TQQQ", v)))
-    st.markdown("##### 🚀 TQQQ 전용 프리셋")
-    st.caption(f"TQQQ · 원금 $50,000 · 2015-01-02 ~ {_end([r[2] for r in trows])} · 복리 100%/100% · "
+    _md("##### 🚀 TQQQ 전용 프리셋")
+    _cap(f"TQQQ · 원금 $50,000 · 2015-01-02 ~ {_end([r[2] for r in trows])} · 복리 100%/100% · "
                "로컬 DB + 야후 최신분 (무조정 종가) · 평일 10:00 KST 자동 갱신 — 위 SOXL 표와 직접 비교하지 마세요.")
-    st.markdown(_preset_stats_md(trows))
-    st.markdown(
+    _md(_preset_stats_md(trows))
+    _md(
         "> **정액 (원본 시트 방식)** 은 원본 시트 'BT v2.1_TQ모멘텀-5T' 와 2015-01-02 ~ 2026-08-20 구간 "
         "연도별 수익률 11개년·누적실현·최종자산(131,424,866달러)이 **1달러까지 일치**합니다.\n"
         "> 앱 프리셋은 **정량매수**(사다리 추가주문 없음) — 주문이 1건이라 간편하고, 성과 차이는 연 0.3%p 수준입니다.\n"
