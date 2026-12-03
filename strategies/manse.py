@@ -385,9 +385,10 @@ def render_sidebar() -> dict:
     st.markdown("##### 🔀 스위치 세팅 (모드 판정)")
     p.mode_basis = st.selectbox("모드 판단 기준", MODE_BASES,
                                 index=MODE_BASES.index(p.mode_basis),
-                                key="ms_basis")
+                                format_func=_basis_fmt, key="ms_basis")
 
     if p.mode_basis == "중심주가":
+        st.warning("👎 **비추** — " + _CENTER_WHY)
         p.center_ticker = st.selectbox("중심주가 종목", list(CENTER_PRESETS.keys()),
                                        index=(list(CENTER_PRESETS).index(p.center_ticker)
                                               if p.center_ticker in CENTER_PRESETS else 1),
@@ -1352,7 +1353,7 @@ def render_optimization_tab(params: dict):
     with st.expander("🔀 모드 판정 기준 · 경계값", expanded=True):
         bases = st.multiselect(
             "모드 판단 기준 (여러 개 선택 시 모두 비교)", list(MODE_BASES),
-            default=[p.mode_basis], key="o_basis")
+            default=[p.mode_basis], format_func=_basis_fmt, key="o_basis")
         if bases and bases != [p.mode_basis]:
             put("mode_basis", bases, "모드기준")
         elif not bases:
@@ -1759,9 +1760,11 @@ _MANSE_PRESETS = [
         },
     },
     {
-        "label": "📊 중심주가형",
+        "label": "📊 중심주가형 (비추)",
         "help": ("원본 시트 '중심주가-2티어' 그대로 — 시트 전 구간 검증 완료\n"
-                 "CAGR 98.42% | MDD -34.70% | Calmar 2.84 | 승률 57.1% | 거래 2,800"),
+                 "CAGR 98.42% | MDD -34.70% | Calmar 2.84 | 승률 57.1% | 거래 2,800\n"
+                 "👎 비추 — 2016년 고정 추세선이라 추세를 못 따라감: 2024~2026년 대부분 천장 모드, "
+                 "10~11월 급락 바닥에서도 천장 → MDD -72%"),
         "mode_basis": "중심주가",
         "profit_comp": 0.72, "loss_comp": 0.50, "renew_cycle": 1,
         "extra_range": -0.20, "order_type": "추가 주문 건수 고정",
@@ -2597,7 +2600,7 @@ def _render_account(name: str, acct: dict, cfg: dict, idx: int):
         s1, s2, s3 = st.columns(3)
         p.mode_basis = s1.selectbox("모드 기준", MODE_BASES,
                                     index=MODE_BASES.index(p.mode_basis),
-                                    key=f"ms_{sfx}_basis")
+                                    format_func=_basis_fmt, key=f"ms_{sfx}_basis")
         p.tier_method = s2.selectbox("티어계산", TIER_METHODS,
                                      index=TIER_METHODS.index(p.tier_method),
                                      key=f"ms_{sfx}_tm")
@@ -3448,6 +3451,14 @@ MDD 는 −38.3% / −36.3% → **−32.7%**, 최악의 하루는 −22.3% / −
 #   최신 종가로 매번 다시 계산하므로 값이 리포트와 조금씩 다를 수 있다.
 # ══════════════════════════════════════════════════════════
 
+def _basis_fmt(b: str) -> str:
+    """모드 판단 기준 표시 이름 — 중심주가는 비추 (값은 그대로, 화면 표시만)."""
+    return "중심주가 (비추)" if b == "중심주가" else b
+
+
+_CENTER_WHY = ("중심주가는 2016년에 고정한 월복리 추세선이라 시장을 따라오지 못합니다 — QQQ 가 선보다"
+               " 30% 넘게 올라가 2024년부터 2026년까지 대부분을 천장 모드로 보냈고, 10·11월 급락 바닥(11/20)에서도 천장이었습니다 (MDD -72%).")
+
 _BASIS_INFO = {
     "중심주가": {
         "ref": "2016년 1월을 기준으로 한 **월복리 추세선** (고정선)",
@@ -3500,12 +3511,15 @@ def render_mode_basis_section(params: dict):
                "로직은 모두 같고 **무엇을 자로 쓰느냐**만 다릅니다.")
 
     basis = st.radio("기준 선택", MODE_BASES, horizontal=True, key="ms_basis_view",
+                     format_func=_basis_fmt,
                      index=MODE_BASES.index(p.mode_basis)
                      if p.mode_basis in MODE_BASES else 0)
     info = _BASIS_INFO[basis]
     st.markdown(f"- **기준선** — {info['ref']}\n"
                 f"- **계산** — `{info['how']}`\n"
                 f"- {info['note']}")
+    if basis == "중심주가":
+        st.warning("👎 **비추** — " + _CENTER_WHY)
 
     q = copy.deepcopy(p)
     q.mode_basis = basis
