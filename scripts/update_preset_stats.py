@@ -281,9 +281,66 @@ def run_manse():
     return out
 
 
+def run_manse_combo():
+    """만능 스위치 추천 조합 가이드 (전략 소개 탭) — strategies/manse.py 의 _MANSE_COMBOS.
+
+    각 프리셋 $50,000 · 2011-01-03 ~ 최신 · 균등 비중 · 연 1회 리밸런싱 (manse_engine.combo_equity).
+    추가 지표: 2011~14 Calmar (🧪 학습 밖 구간), 2026-09-29 이후 수익·MDD (10~11월 급락)."""
+    from manse_engine import preset_to_params, run_backtest, build_mode_frame, combo_equity
+    from common.pricedb import load_prices_hybrid
+    from common.preset_stats import combo_sig
+    presets = {p["label"]: p for p in extract_literal("strategies/manse.py", "_MANSE_PRESETS")}
+    combos = extract_literal("strategies/manse.py", "_MANSE_COMBOS")
+    px = {}
+    for tk in ("SOXL", "QQQ", "TQQQ"):
+        px[tk] = load_prices_hybrid(tk)
+        check_fresh(px[tk].index, f"만능 조합/{tk}")
+    end = str(min(px[t].index[-1] for t in px).date())
+    cap, start, cut = 50000.0, "2011-01-03", pd.Timestamp("2026-09-29")
+
+    eq_cache = {}
+
+    def eq(label):
+        if label not in eq_cache:
+            pre = presets[label]
+            p = preset_to_params(pre, pre.get("ticker") or "SOXL", cap)
+            prices = {t: px[t] for t in p.needed_tickers()}
+            r = run_backtest(prices, p, start=start, end=end, mode_frame=build_mode_frame(p, prices))
+            if "error" in r:
+                raise RuntimeError(f"{label}: {r['error']}")
+            df = r["df"]
+            s = df.set_index("날짜")["총자산"] if "날짜" in df.columns else df["총자산"]
+            eq_cache[label] = s.astype(float)
+        return eq_cache[label]
+
+    out = {}
+    for c in combos:
+        missing = [m for m in c["members"] if m not in presets]
+        if missing:                              # 라벨이 바뀐 조합은 건너뜀 (앱에서 '—')
+            print(f"  ⚠️ 조합 '{c['key']}': 프리셋 없음 {missing} — 건너뜀")
+            continue
+        v = combo_equity({m: eq(m) for m in c["members"]}, freq="Y")
+        cagr, mdd = metrics(v)
+        e = {"sig": combo_sig([presets[m] for m in c["members"]]),
+             "cagr": round(cagr, 6), "mdd": round(mdd, 6),
+             "calmar": round(cagr / abs(mdd), 4) if mdd else 0.0,
+             "start": str(v.index[0].date()), "end": str(v.index[-1].date()), "capital": cap}
+        c1, m1 = metrics(v[v.index <= "2014-12-31"])
+        e["calmar_1114"] = round(c1 / abs(m1), 4) if m1 else 0.0
+        after = v[v.index >= cut]
+        if len(after) and (v.index < cut).any():
+            base = float(v[v.index < cut].iloc[-1])
+            w = np.concatenate([[base], after.to_numpy()])
+            e["ret_0929"] = round(float(after.iloc[-1]) / base - 1.0, 6)
+            e["mdd_0929"] = round(float((w / np.maximum.accumulate(w) - 1.0).min()), 6)
+        out[f"manse_combo/{c['key']}"] = e
+    return out
+
+
 RUNNERS = [("종가평균", "avg", run_avg), ("표준편차", "stdev", run_stdev), ("DSS", "dss", run_dss),
            ("듀얼스나이퍼", "dual", run_dual), ("IUO", "iuo", run_iuo),
-           ("만능 스위치", "manse", run_manse)]
+           ("만능 스위치", "manse", run_manse),
+           ("만능 조합 가이드", "manse_combo", run_manse_combo)]
 
 
 def main():

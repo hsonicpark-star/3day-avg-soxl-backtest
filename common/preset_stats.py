@@ -74,6 +74,20 @@ def get(strategy: str, ticker: str, preset: dict):
     return it
 
 
+def combo_sig(presets: list) -> str:
+    """조합 서명 — 구성 프리셋들의 파라미터 서명을 묶은 짧은 해시 (하나라도 바뀌면 달라짐)."""
+    import hashlib
+    return hashlib.md5("||".join(param_sig(p) for p in presets).encode("utf-8")).hexdigest()[:16]
+
+
+def get_combo(strategy: str, key: str, presets: list):
+    """조합 성과 dict — 구성 프리셋 값이 저장 당시와 다르면 None."""
+    it = (load().get("items") or {}).get(f"{strategy}_combo/{key}")
+    if not it or it.get("sig") != combo_sig(presets):
+        return None
+    return it
+
+
 def stat_line(it: dict) -> str:
     return (f"CAGR {it['cagr'] * 100:.2f}%  |  MDD {it['mdd'] * 100:.2f}%  |  "
             f"Calmar {it['calmar']:.2f}")

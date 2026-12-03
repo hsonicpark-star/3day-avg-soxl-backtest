@@ -272,6 +272,35 @@ def fixed_amount_variant(pre: dict) -> dict:
     return q
 
 
+def combo_equity(eqs: dict, weights: dict = None, freq: str = "Y") -> pd.Series:
+    """자산곡선 여러 개를 계좌별로 나눠 든 합산 곡선 (시작 1.0).
+
+    eqs     : {이름: 일별 총자산 Series} — 공통 날짜만 사용
+    weights : {이름: 비중} (없으면 균등)
+    freq    : 리밸런싱 주기 — "Y" 연 1회 / "Q" 분기 / "M" 월 / None 안 함.
+              주기가 바뀌는 첫 거래일에, 전일 종가 기준으로 비중을 다시 맞춘다.
+    """
+    df = pd.DataFrame(eqs).dropna().astype(float)
+    names = list(df.columns)
+    w = np.array([(weights or {}).get(k, 1.0 / len(names)) for k in names], dtype=float)
+    arr = (df / df.iloc[0]).to_numpy()
+    idx = df.index
+    per = {"Y": idx.year, "Q": idx.year * 10 + idx.quarter,
+           "M": idx.year * 100 + idx.month}.get(freq)
+    if per is None:
+        return pd.Series(arr @ w, index=idx)
+    per = np.asarray(per)
+    starts = [0] + [i for i in range(1, len(per)) if per[i] != per[i - 1]]
+    out = np.empty(len(df))
+    tot = 1.0
+    for a, b in zip(starts, starts[1:] + [len(df)]):
+        base = arr[a - 1] if a > 0 else arr[0]
+        seg = (arr[a:b] / base) @ w * tot
+        out[a:b] = seg
+        tot = seg[-1]
+    return pd.Series(out, index=idx)
+
+
 def build_weekly_closes(daily: pd.Series) -> pd.Series:
     """일봉 종가 → 주봉 종가 (각 주의 마지막 거래일 종가, 인덱스=그 거래일).
 
