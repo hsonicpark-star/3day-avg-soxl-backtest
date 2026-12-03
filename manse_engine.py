@@ -237,6 +237,41 @@ def params_from_dict(d: dict) -> ManseParams:
 # ══════════════════════════════════════════════════════════
 # 지표 계산
 # ══════════════════════════════════════════════════════════
+PRESET_KEYS = ("mode_basis", "profit_comp", "loss_comp", "renew_cycle",
+               "extra_range", "order_type", "extra_step", "extra_count",
+               "ma_ticker", "ma_days", "ma_low", "ma_high",
+               "center_ticker", "center_low", "center_high",
+               "rsi_ticker", "rsi_period", "rsi_low", "rsi_high",
+               "mom_ticker", "mom_days", "mom_low", "mom_high", "min_one_share",
+               "zero_share_hold", "tier_method")
+
+
+def preset_to_params(pre: dict, ticker: str = "SOXL",
+                     principal: float = 10000.0) -> ManseParams:
+    """프리셋 dict (strategies.manse._MANSE_PRESETS 항목) → ManseParams.
+
+    Streamlit 비의존 — 앱·크론·프리셋 성과 자동 갱신(scripts/update_preset_stats.py) 공용."""
+    p = ManseParams(ticker=ticker, principal=float(principal))
+    for k in PRESET_KEYS:
+        if k in pre:
+            setattr(p, k, pre[k])
+    p.levels = {}
+    for lv, (split, fq, nb, mb, tiers) in pre["levels"].items():
+        p.levels[lv] = LevelParam(
+            split=split, fixed_qty=fq, no_buy_on_sell_day=nb, moc_day_buy=mb,
+            tiers=[TierParam(*t) for t in tiers])
+    return p
+
+
+def fixed_amount_variant(pre: dict) -> dict:
+    """정량매수 프리셋의 '정액'(사다리 추가주문) 버전 — 원본 시트 방식 비교용 (라벨에 ' · 정액')."""
+    q = dict(pre)
+    q["label"] = f"{pre['label']} · 정액"
+    q["levels"] = {lv: (sp, False, nb, mb, tiers)
+                   for lv, (sp, _fq, nb, mb, tiers) in pre["levels"].items()}
+    return q
+
+
 def build_weekly_closes(daily: pd.Series) -> pd.Series:
     """일봉 종가 → 주봉 종가 (각 주의 마지막 거래일 종가, 인덱스=그 거래일).
 

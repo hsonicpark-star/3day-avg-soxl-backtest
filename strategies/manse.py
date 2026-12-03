@@ -38,7 +38,7 @@ if _root_dir not in sys.path:
 from manse_engine import (  # noqa: E402
     LEVELS, MODE_BASES, TIER_METHODS, ORDER_TYPES, CENTER_PRESETS,
     ManseParams, LevelParam, TierParam,
-    default_params, params_to_dict, params_from_dict,
+    default_params, params_to_dict, params_from_dict, preset_to_params,
     build_mode_frame, run_backtest, build_order_plan, center_price,
     build_weekly_closes, simple_rsi,
 )
@@ -1718,8 +1718,7 @@ _MANSE_PRESETS = [
     {
         "label": "📈 이평선형 (4일) ⭐",
         "help": ("원본 시트 '이평-2티어_4일' 그대로 — 시트 전 구간 검증 완료\n"
-                 "CAGR 121.98% | MDD -35.86% | Calmar 3.40 | 승률 62.2% | 거래 2,079\n"
-                 "4종 중 Calmar 최고"),
+                 "CAGR 121.98% | MDD -35.86% | Calmar 3.40 | 승률 62.2% | 거래 2,079"),
         "mode_basis": "이평선",
         "profit_comp": 0.67, "loss_comp": 0.44, "renew_cycle": 1,
         "extra_range": -0.20, "order_type": "추가 주문 건수 고정",
@@ -1741,8 +1740,7 @@ _MANSE_PRESETS = [
         "label": "📉 이평선형 (1일)",
         "help": ("원본 시트 '이평-2티어_1일' 그대로 — 시트 전 구간 검증 완료\n"
                  "4일형 대비 중간 구간 2티어 손절일수 4일 → 1일 + 전 파라미터 재튜닝\n"
-                 "CAGR 123.50% | MDD -38.16% | Calmar 3.24 | 승률 58.7% | 거래 2,489\n"
-                 "4종 중 최종자산 최대"),
+                 "CAGR 123.50% | MDD -38.16% | Calmar 3.24 | 승률 58.7% | 거래 2,489"),
         "mode_basis": "이평선",
         "profit_comp": 0.82, "loss_comp": 0.54, "renew_cycle": 1,
         "extra_range": -0.20, "order_type": "추가 주문 건수 고정",
@@ -1763,8 +1761,7 @@ _MANSE_PRESETS = [
     {
         "label": "📊 중심주가형",
         "help": ("원본 시트 '중심주가-2티어' 그대로 — 시트 전 구간 검증 완료\n"
-                 "CAGR 98.42% | MDD -34.70% | Calmar 2.84 | 승률 57.1% | 거래 2,800\n"
-                 "4종 중 MDD가 가장 낮음"),
+                 "CAGR 98.42% | MDD -34.70% | Calmar 2.84 | 승률 57.1% | 거래 2,800"),
         "mode_basis": "중심주가",
         "profit_comp": 0.72, "loss_comp": 0.50, "renew_cycle": 1,
         "extra_range": -0.20, "order_type": "추가 주문 건수 고정",
@@ -1785,8 +1782,7 @@ _MANSE_PRESETS = [
     {
         "label": "🌀 RSI형",
         "help": ("원본 시트 'RSI-2티어' 그대로 — 시트 전 구간 검증 완료\n"
-                 "CAGR 110.48% | MDD -38.99% | Calmar 2.83 | 승률 55.4% | 거래 2,782\n"
-                 "4종 중 손익비가 가장 높음 (1.40)"),
+                 "CAGR 110.48% | MDD -38.99% | Calmar 2.83 | 승률 55.4% | 거래 2,782"),
         "mode_basis": "RSI",
         "profit_comp": 0.81, "loss_comp": 0.59, "renew_cycle": 1,
         "extra_range": -0.20, "order_type": "추가 주문 건수 고정",
@@ -1831,7 +1827,8 @@ _MANSE_PRESETS = [
     {
         "label": "🧪 TQ 5T 최적화 (실험)",
         "help": ("TQ 모멘텀 5T 를 2015~2026-09 로 재최적화한 **실험용** 값 — 실운용 전 성과 추적용\n"
-                 "학습(2015~26) Calmar 4.77 · CAGR 133.5% · MDD -28.0% · 시드비중 소수 1자리 정리 · 최소 1주 매수\n"
+                 "CAGR · MDD\n"
+                 "시드비중 소수 1자리 정리 · 최소 1주 매수 · 학습 구간(2015~2026-09) Calmar 4.77\n"
                  "⚠️ 같은 방식으로 2015~22 학습 시 2023~ 검증에서 무너졌음 — reports/260929_TQ모멘텀_최적화_분석.html"),
         "ticker": "TQQQ",
         "mode_basis": "모멘텀",
@@ -1867,7 +1864,8 @@ _MANSE_PRESETS = [
     {
         "label": "📐 이평-2T-as",
         "help": ("이평선(QQQ 120일 · 바닥 -0.5% · 천장 6%) 2티어 — 1티어 0.001% 스위치 (1주 미만이어도 1주 매수)\n"
-                 "SOXL 2016~2026-12 Calmar 4.37 · CAGR 149.9% · MDD -34.3% (2016~2024 만 보면 3.49)\n"
+                 "CAGR · MDD\n"
+                 "2016~2026-12 Calmar 4.37 · 2016~2024 만 보면 3.49 (12/2 강건성 점검 기준)\n"
                  "⚠️ 이평일수·천장경계·중간 매수목표가 뾰족한 봉우리 — 값 그대로 쓸 것"),
         "mode_basis": "이평선",
         "profit_comp": 0.67, "loss_comp": 0.44, "renew_cycle": 1,
@@ -1888,27 +1886,10 @@ _MANSE_PRESETS = [
     },
 ]
 
-
-def preset_to_params(pre: dict, ticker: str = "SOXL",
-                     principal: float = 10000.0) -> ManseParams:
-    """프리셋 dict → ManseParams."""
-    p = ManseParams(ticker=ticker, principal=float(principal))
-    for k in ("mode_basis", "profit_comp", "loss_comp", "renew_cycle",
-              "extra_range", "order_type", "extra_step", "extra_count",
-              "ma_ticker", "ma_days", "ma_low", "ma_high",
-              "center_ticker", "center_low", "center_high",
-              "rsi_ticker", "rsi_period", "rsi_low", "rsi_high",
-              "mom_ticker", "mom_days", "mom_low", "mom_high", "min_one_share",
-              "zero_share_hold",
-              "tier_method"):
-        if k in pre:
-            setattr(p, k, pre[k])
-    p.levels = {}
-    for lv, (split, fq, nb, mb, tiers) in pre["levels"].items():
-        p.levels[lv] = LevelParam(
-            split=split, fixed_qty=fq, no_buy_on_sell_day=nb, moc_day_buy=mb,
-            tiers=[TierParam(*t) for t in tiers])
-    return p
+# 프리셋 help 의 수치 줄(CAGR·MDD) → preset_stats.json(평일 10:00 KST 자동 재계산) 최신값
+from common.preset_stats import apply as _apply_preset_stats  # noqa: E402
+_apply_preset_stats("manse", "SOXL", [x for x in _MANSE_PRESETS if not x.get("ticker")])
+_apply_preset_stats("manse", "TQQQ", [x for x in _MANSE_PRESETS if x.get("ticker") == "TQQQ"])
 
 
 def _match_preset(p: ManseParams) -> str:
@@ -3669,48 +3650,7 @@ def render_intro_tab(params: dict):
 네 가지 모드 기준(이평선·중심주가·RSI·모멘텀) 모두 원본 시트로 전 구간 검증되었습니다.
 """)
 
-    st.markdown("#### 📦 내장 프리셋 성과")
-    st.caption("동일 조건 — SOXL · 원금 $10,000 · 2011-01-03 ~ 2026-12-01 · "
-               "로컬 DB + 야후 최신분 (무조정 종가)")
-    st.markdown("""
-| 프리셋 | 모드 | 최종자산 | CAGR | MDD | Calmar | 승률 | 거래 | 손익비 |
-|---|---|---|---|---|---|---|---|---|
-| 📈 이평선형 (4일) ⭐ | 이평선 | **$1,838,462,179** | **114.24%** | -51.37% | 2.22 | 62.1% | 2,109 | 0.82 |
-| 📉 이평선형 (1일) | 이평선 | $1,518,765,554 | 111.68% | -70.29% | 1.59 | 58.7% | 2,533 | 0.87 |
-| 📊 중심주가형 | 중심주가 | $221,783,756 | 87.57% | -72.21% | 1.21 | 57.0% | 2,847 | 0.87 |
-| 🌀 RSI형 | RSI | $992,248,370 | 106.09% | -50.08% | 2.12 | 55.4% | 2,820 | 1.10 |
-| 📐 이평-2T-as | 이평선 (120일) | $1,104,949,390 | 107.49% | **-34.33%** | **3.13** | 57.2% | 2,753 | **1.42** |
-
-> 📉 **2026년 10~11월 SOXL 급락**(10/5 $164 → 11/20 $31)이 들어가면서 기존 4종의 MDD가 -50~-72%로 커졌습니다.
-> 2026-08-20까지만 보면 이평선형(4일) MDD -35.86% · Calmar 3.40, 이평선형(1일) -38.16% · 3.24, 중심주가형 -34.70% · 2.84, RSI형 -38.99% · 2.83 이었습니다.
-
-**위쪽 4종은 원본 시트로 2011-01-03 ~ 2026-08-20 전 구간(3,931 거래일) 검증 완료**되었습니다.
-
-> 📐 **이평-2T-as** — 원본 시트 대조 없이 앱 엔진으로 계산한 값입니다. 2016년 이후만 보면 **Calmar 4.37** (CAGR 149.9% · MDD -34.3%).
-> 이번 급락 구간에서도 MDD가 -34.3%로 유지된 유일한 프리셋입니다.
-> 1티어는 비중 0.001% 스위치라 시드가 1주 값에 못 미쳐도 **1주를 사서** 2티어로 넘어갑니다.
-> ⚠️ 이평일수(120일)·천장 경계(6%)·중간 2티어 매수목표(6.5%)를 조금만 바꿔도 성과가 크게 떨어지는 **뾰족한 값**입니다 — 값 그대로 쓰고, 실운용은 소액·추적용으로 시작하세요.
-
-| 프리셋 (다른 조건) | 모드 | 최종자산 | CAGR | MDD | Calmar | 승률 | 거래 |
-|---|---|---|---|---|---|---|---|
-| 🚀 TQ 모멘텀 5T — 원본 시트(정액) | 모멘텀 (QQQ ROC80) | $131,424,866 | 96.7% | -28.17% | 3.43 | 92.3% | 396 |
-| 🚀 TQ 모멘텀 5T — **앱 프리셋(정량)** | 모멘텀 (QQQ ROC80) | $129,095,812 | 96.6% | -28.16% | 3.43 | 92.3% | 396 |
-
-> TQ 모멘텀 5T 는 **TQQQ · 원금 $50,000 · 2015-01-02 ~ 2026-08-20 · 복리 100%/100%** 기준
-> (원본 시트 BT v2.1_TQ모멘텀-5T 와 동일 조건). 위 SOXL 표와 직접 비교하지 마세요.
-> 앱 프리셋은 **정량매수**(사다리 추가주문 없음) — 주문이 1건이라 간편하고, 성과 차이는 연 0.3%p 수준입니다.
->
-> 🧪 **TQ 5T 최적화 (실험)** — 2015~2026-09 로 재최적화한 값 (Calmar 4.77 · CAGR 133.5% · MDD -28.0%).
-> 학습 기간에 맞춘 값이라 앞으로도 이 성과가 나온다는 보장이 없습니다. **실운용은 기본 프리셋, 실험 프리셋은 성과 추적용**으로 쓰세요.
-
-> ⚠️ 이 수치는 **거래비용 0% 가정**입니다. 보유기간이 짧아 비용에 민감하니
-> 사이드바에서 실제 수수료를 넣고 다시 확인하세요.
-> 초기 저가 구간(2011~2015)의 센트 반올림 의존도가 커서 절대 수익률은 과장되어 있습니다.
-
-> 📌 **거래횟수 정의** — 위 표와 구간별 통계는 **청산 완료 건수** 기준입니다.
-> 원본 시트의 '거래횟수'는 **매수 체결 건수**(미청산 포함)라 몇 건 더 많게 표시됩니다.
-> 승률·평균수익률·손익비는 시트도 청산 기준이라 동일합니다.
-""")
+    _render_builtin_preset_stats()
     st.caption("※ 주봉 정렬 차이: 시트는 구글 파이낸스 주봉 871개(2010-01-04 시작 바 + "
                "2026-09-04 미래 진행중 바 포함), 엔진은 일봉 리샘플 869개. "
                "차이는 이 2개뿐이며 둘 다 백테스트 구간 밖입니다.")
@@ -3720,6 +3660,114 @@ def render_intro_tab(params: dict):
 
     # ── 포트폴리오 합산 분석 ──
     render_portfolio_section(params)
+
+
+def _preset_mode_txt(pre: dict) -> str:
+    b = pre.get("mode_basis", "")
+    if b == "이평선":
+        return f"이평선 ({pre.get('ma_days', 120)}일)"
+    if b == "모멘텀":
+        return f"모멘텀 ({pre.get('mom_ticker', 'QQQ')} ROC{pre.get('mom_days', 80)})"
+    return b
+
+
+def _preset_stats_md(rows: list) -> str:
+    """rows: [(라벨, 모드, item|None)] → 마크다운 표. 열마다 최고값 굵게 ('$' 는 수식으로 안 읽히게 이스케이프)."""
+    cols = [("최종자산", "final", lambda v: "\\$" + f"{v:,.0f}"),
+            ("CAGR", "cagr", lambda v: f"{v * 100:.2f}%"),
+            ("MDD", "mdd", lambda v: f"{v * 100:.2f}%"),
+            ("Calmar", "calmar", lambda v: f"{v:.2f}"),
+            ("승률", "win", lambda v: f"{v * 100:.1f}%"),
+            ("거래", "trades", lambda v: f"{v:,}"),
+            ("손익비", "pf", lambda v: f"{v:.2f}")]
+    bold = {"final", "cagr", "mdd", "calmar", "pf"}
+    best = {}
+    for _, k, _f in cols:
+        vals = [it[k] for _, _, it in rows if it and it.get(k) is not None]
+        if k in bold and len(vals) > 1:
+            best[k] = max(vals)
+    out = ["| 프리셋 | 모드 | " + " | ".join(c for c, _, _ in cols) + " |",
+           "|---|---|" + "---|" * len(cols)]
+    for label, mode, it in rows:
+        cells = []
+        for _, k, f in cols:
+            v = it.get(k) if it else None
+            if v is None:
+                cells.append("—")
+                continue
+            t = f(v)
+            cells.append(f"**{t}**" if best.get(k) == v else t)
+        out.append(f"| {label} | {mode} | " + " | ".join(cells) + " |")
+    return "\n".join(out)
+
+
+def _render_builtin_preset_stats():
+    """전략 소개 탭 '내장 프리셋 성과' — preset_stats.json(평일 10:00 KST 자동 갱신) 기반.
+
+    수치는 scripts/update_preset_stats.py 의 run_manse() 가 매일 다시 계산한다.
+    프리셋 값을 바꾸면 서명(sig)이 달라져 다음 갱신 전까지 '—' 로 표시된다 (낡은 숫자 금지)."""
+    from common import preset_stats as _ps
+    from manse_engine import fixed_amount_variant
+
+    def _end(items):
+        ends = [it["end"] for it in items if it]
+        return max(ends) if ends else "—"
+
+    st.markdown("#### 📦 내장 프리셋 성과")
+    soxl = [x for x in _MANSE_PRESETS if not x.get("ticker")]
+    srows = [(x["label"], _preset_mode_txt(x), _ps.get("manse", "SOXL", x)) for x in soxl]
+    st.caption(f"동일 조건 — SOXL · 원금 $10,000 · 2011-01-03 ~ {_end([r[2] for r in srows])} · "
+               "로컬 DB + 야후 최신분 (무조정 종가) · 평일 10:00 KST 자동 갱신")
+    st.markdown(_preset_stats_md(srows))
+    if any(r[2] is None for r in srows):
+        st.caption("— 표시는 다음 자동 갱신 때 채워집니다 (프리셋 값을 바꾼 직후 등).")
+
+    _as = next((x for x in soxl if "2T-as" in x["label"]), None)
+    _as_it = _ps.get("manse", "SOXL", _as) if _as else None
+    _as16 = ""
+    if _as_it and _as_it.get("cagr_2016") is not None and _as_it.get("mdd_2016"):
+        _as16 = (f" 2016년 이후만 보면 **Calmar {_as_it['cagr_2016'] / abs(_as_it['mdd_2016']):.2f}** "
+                 f"(CAGR {_as_it['cagr_2016'] * 100:.1f}% · MDD {_as_it['mdd_2016'] * 100:.1f}%).")
+    st.markdown(
+        "> 📉 **2026년 10~11월 SOXL 급락** (10/5 164달러 → 11/20 31달러) 이후 기존 4종의 MDD가 -50~-72%로 커졌습니다.\n"
+        "> 2026-08-20까지만 보면 이평선형(4일) MDD -35.86% · Calmar 3.40, 이평선형(1일) -38.16% · 3.24, "
+        "중심주가형 -34.70% · 2.84, RSI형 -38.99% · 2.83 이었습니다.\n\n"
+        "**위쪽 4종은 원본 시트로 2011-01-03 ~ 2026-08-20 전 구간(3,931 거래일) 검증 완료**되었습니다.\n\n"
+        "> 📐 **이평-2T-as** — 원본 시트 대조 없이 앱 엔진으로 계산한 값입니다." + _as16 + "\n"
+        "> 2026년 10~11월 급락 때도 MDD -34.3%를 지켜 기존 4종보다 낙폭이 훨씬 작았습니다.\n"
+        "> 1티어는 비중 0.001% 스위치라 시드가 1주 값에 못 미쳐도 **1주를 사서** 2티어로 넘어갑니다.\n"
+        "> ⚠️ 이평일수(120일)·천장 경계(6%)·중간 2티어 매수목표(6.5%)를 조금만 바꿔도 성과가 크게 떨어지는 "
+        "**뾰족한 값**입니다 — 값 그대로 쓰고, 실운용은 소액·추적용으로 시작하세요.")
+
+    # ── TQQQ 전용 프리셋 ──
+    tq = [x for x in _MANSE_PRESETS if x.get("ticker") == "TQQQ"]
+    trows = []
+    for x in tq:
+        exp = "실험" in x["label"]
+        trows.append((x["label"] + ("" if exp else " — **앱 프리셋(정량)**"),
+                      _preset_mode_txt(x), _ps.get("manse", "TQQQ", x)))
+        if not exp and all(lv[1] for lv in x["levels"].values()):
+            v = fixed_amount_variant(x)
+            trows.append((x["label"] + " — 정액 (원본 시트 방식)", _preset_mode_txt(x),
+                          _ps.get("manse", "TQQQ", v)))
+    st.markdown("##### 🚀 TQQQ 전용 프리셋")
+    st.caption(f"TQQQ · 원금 $50,000 · 2015-01-02 ~ {_end([r[2] for r in trows])} · 복리 100%/100% · "
+               "로컬 DB + 야후 최신분 (무조정 종가) · 평일 10:00 KST 자동 갱신 — 위 SOXL 표와 직접 비교하지 마세요.")
+    st.markdown(_preset_stats_md(trows))
+    st.markdown(
+        "> **정액 (원본 시트 방식)** 은 원본 시트 'BT v2.1_TQ모멘텀-5T' 와 2015-01-02 ~ 2026-08-20 구간 "
+        "연도별 수익률 11개년·누적실현·최종자산(131,424,866달러)이 **1달러까지 일치**합니다.\n"
+        "> 앱 프리셋은 **정량매수**(사다리 추가주문 없음) — 주문이 1건이라 간편하고, 성과 차이는 연 0.3%p 수준입니다.\n"
+        ">\n"
+        "> 🧪 **TQ 5T 최적화 (실험)** — 2015~2026-09 로 재최적화한 값 (학습 구간 Calmar 4.77).\n"
+        "> 학습 기간에 맞춘 값이라 앞으로도 이 성과가 나온다는 보장이 없습니다. "
+        "**실운용은 기본 프리셋, 실험 프리셋은 성과 추적용**으로 쓰세요.\n\n"
+        "> ⚠️ 이 수치는 **거래비용 0% 가정**입니다. 보유기간이 짧아 비용에 민감하니\n"
+        "> 사이드바에서 실제 수수료를 넣고 다시 확인하세요.\n"
+        "> 초기 저가 구간(2011~2015)의 센트 반올림 의존도가 커서 절대 수익률은 과장되어 있습니다.\n\n"
+        "> 📌 **거래횟수 정의** — 위 표와 구간별 통계는 **청산 완료 건수** 기준입니다.\n"
+        "> 원본 시트의 '거래횟수'는 **매수 체결 건수**(미청산 포함)라 몇 건 더 많게 표시됩니다.\n"
+        "> 승률·평균수익률·손익비는 시트도 청산 기준이라 동일합니다.")
 
 
 # ══════════════════════════════════════════════════════════

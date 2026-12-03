@@ -5,7 +5,7 @@
   - GitHub Actions(dual_sniper_mode.yml, 평일 10:00 KST)에서 매일 실행 후 커밋.
   - 로컬에서도 그대로 실행 가능.
 
-대상: 종가평균 / 표준편차 / DSS / 듀얼스나이퍼 / IUO 의 프리셋 전부.
+대상: 종가평균 / 표준편차 / DSS / 듀얼스나이퍼 / IUO / 만능 스위치 의 프리셋 전부.
   프리셋 정의는 strategies/*.py 의 리터럴을 AST 로 읽는다 (Streamlit import 없음).
   각 전략은 앱과 동일한 엔진·동일한 가격 기준으로 계산한다.
 
@@ -238,8 +238,52 @@ def run_iuo():
     return out
 
 
+def run_manse():
+    """만능 스위치 — 전략 소개 탭 '내장 프리셋 성과' 표와 같은 조건.
+
+    SOXL 프리셋: $10,000 · 2011-01-03 ~ 최신 / TQQQ 전용 프리셋: $50,000 · 2015-01-02 ~ 최신
+    (+ 정량 TQ 프리셋의 '정액' 버전 = 원본 시트 방식).
+    가격은 앱 주문표와 같은 무조정 종가 (로컬 DB + 야후 최신분, auto_adjust=False)."""
+    from manse_engine import (preset_to_params, fixed_amount_variant,
+                              run_backtest, build_mode_frame)
+    from common.pricedb import load_prices_hybrid
+    presets = extract_literal("strategies/manse.py", "_MANSE_PRESETS")
+    px = {}
+    for tk in ("SOXL", "QQQ", "TQQQ"):
+        px[tk] = load_prices_hybrid(tk)
+        check_fresh(px[tk].index, f"만능 스위치/{tk}")
+    end = str(min(px[t].index[-1] for t in px).date())
+
+    def one(pre, tk, cap, start):
+        p = preset_to_params(pre, tk, cap)
+        prices = {t: px[t] for t in p.needed_tickers()}
+        mf = build_mode_frame(p, prices)
+        r = run_backtest(prices, p, start=start, end=end, mode_frame=mf)
+        if "error" in r:
+            raise RuntimeError(f"{pre['label']}: {r['error']}")
+        m = r["metrics"]
+        e = entry(pre, m["CAGR"], m["MDD"], r["df"].index[0], r["df"].index[-1], m.get("승률"))
+        e.update({"final": round(float(m["최종자산"]), 2), "trades": int(m["거래횟수"]),
+                  "pf": round(float(m.get("손익비") or 0), 4), "capital": cap})
+        if tk == "SOXL":   # 2016년 이후 (이평-2T-as 설명용)
+            m2 = run_backtest(prices, p, start="2016-01-04", end=end, mode_frame=mf)["metrics"]
+            e.update({"cagr_2016": round(float(m2["CAGR"]), 6), "mdd_2016": round(float(m2["MDD"]), 6)})
+        return e
+
+    out = {}
+    for pre in presets:
+        tk = pre.get("ticker") or "SOXL"
+        cap, start = (50000.0, "2015-01-02") if tk == "TQQQ" else (CAP, "2011-01-03")
+        out[item_key("manse", tk, pre["label"])] = one(pre, tk, cap, start)
+        if tk == "TQQQ" and all(lv[1] for lv in pre["levels"].values()):
+            v = fixed_amount_variant(pre)
+            out[item_key("manse", tk, v["label"])] = one(v, tk, cap, start)
+    return out
+
+
 RUNNERS = [("종가평균", "avg", run_avg), ("표준편차", "stdev", run_stdev), ("DSS", "dss", run_dss),
-           ("듀얼스나이퍼", "dual", run_dual), ("IUO", "iuo", run_iuo)]
+           ("듀얼스나이퍼", "dual", run_dual), ("IUO", "iuo", run_iuo),
+           ("만능 스위치", "manse", run_manse)]
 
 
 def main():
