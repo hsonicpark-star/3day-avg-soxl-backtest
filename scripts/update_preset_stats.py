@@ -275,7 +275,7 @@ def run_manse():
         tk = pre.get("ticker") or "SOXL"
         cap, start = (50000.0, "2015-01-02") if tk == "TQQQ" else (CAP, "2011-01-03")
         out[item_key("manse", tk, pre["label"])] = one(pre, tk, cap, start)
-        if tk == "TQQQ" and all(lv[1] for lv in pre["levels"].values()):
+        if pre.get("sheet_basis") == "정액":   # 원본 시트가 정액 방식인 TQ 프리셋 → 정액 버전도
             v = fixed_amount_variant(pre)
             out[item_key("manse", tk, v["label"])] = one(v, tk, cap, start)
     return out
