@@ -458,3 +458,4 @@ MDD −41.9% (10/16), 현재 DD −38.9%. 10/19 매도 −$68,783는 평가손�
 | `t16/prestart.py` · `prestart_robust.py` | 가상 선행 진입 검증 — 새로 시작 vs 3개월 이상 전에 시작한 모델에 합류. 전체 기간 최악 MDD -53.7% → -34.3%, 평균 이점은 변형 25개 전부 양수 (결과 `prestart.txt` · `prestart_robust.txt`) |
 | `t16/prestart_presets.py` | 가상 선행 vs 새 시작 — 내장 프리셋 전부 (평균 이점은 전부 양수, 낙폭 개선은 2T-as·16분할 · 결과 `prestart_presets.txt`) |
 | `t16/as_vs_sd.py` · `as_vs_sd_risk.py` | 2T-as vs 표준편차 — 단독 성과, ±10% 이웃 강건성(2T-as Calmar 3.17 → 중앙 1.44), 비중별 조합, 수수료 민감도(편도 0.25% 면 붕괴) · 하루 최대 손실 |
+| `t16/as_alpha.py` · `as_alpha2.py` | 2T-as 수익 분해 — 전부 날짜 선택(든 날 SOXL +0.98% vs 쉰 날 -0.33%), SOXL 하루 되돌림에 의존, 2019년 이후에 몰림, 단순 규칙·이웃과 비교 |
