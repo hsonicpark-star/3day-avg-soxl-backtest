@@ -3,10 +3,13 @@
 A) 단독 비교: 만능(2T-as·4일·16분할) vs 표준편차 프리셋(+로컬 설정값) — 전체/2016~/연도별/2026 급락
 B) 강건성: 파라미터 무작위 ±10% 이웃 30개 — Calmar · 2026 수익 · 급락 구간 MDD 분포
 C) 표준편차 + 2T-as 비중별 조합 (연 1회 리밸런싱) + 2T-as 가 이웃 값처럼 나올 때의 조합
-2T-as 는 2011-01-03 부터 돌린 경로 (= 가상 선행 계좌가 따르는 경로). 수수료 0.
+2T-as 는 2011-01-03 부터 돌린 경로 (= 가상 선행 계좌가 따르는 경로).
+수수료: 인자로 편도 수수료율(예: 0.00023) — 없으면 0. 만능은 엔진 fee, 표준편차는 엔진에 수수료가 없어
+        일별 매매대금 x 수수료(+매도 SEC)를 그날 수익률에서 빼는 근사.
 만능: 로컬 DB 무조정 종가 · 표준편차: 야후 조정 종가 (각 전략의 앱 기준).
 """
 import os, sys, copy, warnings, logging
+from dataclasses import replace
 sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 os.chdir(r"D:\04.backtest\02.종가평균매매"); sys.path.insert(0, os.getcwd()); sys.path.insert(0, os.path.join(os.getcwd(), "scripts"))
 warnings.filterwarnings("ignore"); logging.disable(logging.CRITICAL)
@@ -23,10 +26,12 @@ ADJ = load_adjusted("SOXL")[["Close"]]
 START = "2011-01-03"
 END = min(PR["SOXL"].index[-1], PR["QQQ"].index[-1], ADJ.index[-1])
 CR0, CR1 = "2026-10-05", "2026-11-20"          # 급락 구간
+FEE = float(sys.argv[1]) if len(sys.argv) > 1 else 0.0
+SEC = 2.78e-5
 
 
 def manse_eq(pre):
-    p = preset_to_params(pre, "SOXL", 50000.0)
+    p = replace(preset_to_params(pre, "SOXL", 50000.0), fee=FEE)
     r = run_backtest(PR, p, start=START, end=str(END.date()), mode_frame=build_mode_frame(p, PR))
     df = r["df"]
     if "날짜" in df.columns:
@@ -38,8 +43,18 @@ def sd_eq(p):
     r = E.run_backtest_stdev(ADJ, START, str(END.date()), sigma_period=int(p["sigma_period"]), k_buy=p["k_buy"],
                              k_sell=p["k_sell"], sell_ratio=p["sell_ratio"], divisions=int(p["divisions"]),
                              renewal=int(p["renewal"]), pcr=1.0, lcr=1.0, initial_capital=50000.0,
-                             return_history=False, vreg=E.sd_vreg(p.get("vreg", "")))
-    return pd.Series(r["assets"], index=r["dates"]).dropna().astype(float)
+                             return_history=FEE > 0, vreg=E.sd_vreg(p.get("vreg", "")))
+    v = pd.Series(r["assets"], index=r["dates"]).dropna().astype(float)
+    if FEE <= 0:
+        return v
+    h = r["history"]
+    hi = pd.to_datetime(h["날짜"])
+    px = pd.to_numeric(h["종가"], errors="coerce").fillna(0.0).values
+    bq = pd.to_numeric(h["매수량"], errors="coerce").fillna(0.0).values
+    sq = pd.to_numeric(h["매도량"], errors="coerce").fillna(0.0).values
+    cost = pd.Series((bq + sq) * px * FEE + sq * px * SEC, index=hi).groupby(level=0).sum().reindex(v.index).fillna(0.0)
+    ret = v.pct_change().fillna(0.0) - cost / v.shift(1).fillna(v.iloc[0])
+    return v.iloc[0] * (1.0 + ret).cumprod()
 
 
 def st(v, a=None, b=None):
@@ -87,7 +102,7 @@ for v in EQ.values():
     idx = v.index if idx is None else idx.intersection(v.index)
 EQ = {k: v.reindex(idx) for k, v in EQ.items()}
 
-print(f"▶ A. 단독 비교 ({START} ~ {END.date()} · SOXL)")
+print(f"▶ A. 단독 비교 ({START} ~ {END.date()} · SOXL · 편도 수수료 {FEE*100:.3f}%)")
 print("   전략               | 전체 CAGR · MDD · Calmar | 2016~ Calmar | 2022    2023    2024    2025    2026  | 2026 MDD | 급락(10/5~11/20) 수익·MDD | 7/1~ 수익")
 for k, v in EQ.items():
     c, m, cal = st(v); c16, m16, cal16 = st(v, "2016-01-01")
