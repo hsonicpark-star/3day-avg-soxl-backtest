@@ -1686,6 +1686,8 @@ def parse_manse_config(user: dict) -> dict:
             "data_source": str(v.get("data_source", "")),
             "gs_sheet": str(v.get("gs_sheet") or tk),
             "capital_adj_history": v.get("capital_adj_history") or [],
+            # 가상 선행 (0 = 끔) — bt_start 가 합류일, os_capital 이 실제 넣은 돈
+            "lead_days": int(v.get("lead_days", 0) or 0),
         }
 
     accounts = cfg.get("accounts")
@@ -1821,13 +1823,21 @@ def calc_manse_order(ticker: str, tk_cfg: dict, gs_url: str = "", gc=None):
     prices = manse_load_prices(p.needed_tickers(), data_source,
                                gs_url=gs_url, gc=gc,
                                indicator=p.indicator_ticker())
-    res = run_backtest(prices, p, start=bt_start,
-                       end=str(datetime.today().date()),
-                       cash_flows=cash_flows)
-    if "error" in res:
-        raise RuntimeError(res["error"])
-
-    plan = build_order_plan(prices, p, bt_result=res)
+    _lead = int(tk_cfg.get("lead_days", 0) or 0)
+    if _lead > 0:
+        # 가상 선행 — 웹 주문표(build_account_store)와 같은 경로
+        from manse_engine import lead_account
+        res, plan = lead_account(prices, p, bt_start, float(p.principal), _lead,
+                                 cash_flows, end=str(datetime.today().date()))
+        if "error" in res:
+            raise RuntimeError(res["error"])
+    else:
+        res = run_backtest(prices, p, start=bt_start,
+                           end=str(datetime.today().date()),
+                           cash_flows=cash_flows)
+        if "error" in res:
+            raise RuntimeError(res["error"])
+        plan = build_order_plan(prices, p, bt_result=res)
     if "error" in plan:
         raise RuntimeError(plan["error"])
     plan["_metrics"] = res["metrics"]
@@ -1982,7 +1992,8 @@ def sanity_check_manse(plan: dict, ticker: str, p) -> list:
         amt = qty * float(_px or 0)
 
         if "매수" in label:
-            if seed is not None and amt > float(seed) * 1.02 + 1:
+            # '합류' 매수(가상 선행 첫날)는 모델 보유분을 한 번에 맞추는 주문이라 1회 시드와 무관
+            if seed is not None and "합류" not in label and amt > float(seed) * 1.02 + 1:
                 issues.append(f"⚠️ {label} 주문금액 ${amt:,.0f} 이 "
                               f"1회 시드 ${float(seed):,.0f} 초과")
             if cash > 0 and amt > cash * 1.02 + 1:

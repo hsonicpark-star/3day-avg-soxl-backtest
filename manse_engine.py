@@ -38,7 +38,7 @@ manse_engine.py — 쪼꼬야옹 만능 스위치(만능시트) 백테스트 엔
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, replace
 
 import numpy as np
 import pandas as pd
@@ -1126,3 +1126,164 @@ def build_order_plan(prices: dict, p: ManseParams, bt_result: dict = None,
             })
     _add_sell_orders()
     return out
+
+
+# ══════════════════════════════════════════════════════════
+# 가상 선행 진입 — 오래 돌린 모델에 합류 (웹 주문표 · 자동발송 공용)
+#   새로 시작한 모델은 1티어(스위치)가 '오늘 막 산' 임의 상태라, 몇 달 돌린 모델과
+#   박자가 다르다. 합류일의 lead_days 거래일 전부터 돌린 모델에 올라타면
+#   그 차이가 없어진다 (3개월 이상이면 결과 동일 — reports/t16/README.md).
+#   사용자는 합류일과 실제 넣을 돈만 입력하고, 엔진 시작 자본은 여기서 역산한다.
+# ══════════════════════════════════════════════════════════
+LEAD_DAYS = 126          # 약 6개월
+_LEAD_PX_CAP = 1.10      # 합류 매수 LOC 지정가 상한 (전일 종가 대비)
+
+
+def _lead_capital(prices: dict, p: ManseParams, start, end, target: float,
+                  mode_frame) -> float:
+    """end 종가의 총자산이 target 이 되는 엔진 시작 자본 (정수 주식이라 반복해서 맞춘다)."""
+    cap = float(target)
+    best, best_err = cap, float("inf")
+    for _ in range(6):
+        r = run_backtest(prices, replace(p, principal=cap), start=start, end=end,
+                         mode_frame=mode_frame)
+        if "error" in r:
+            raise ValueError(r["error"])
+        eq = float(r["df"]["총자산"].iloc[-1])
+        if eq <= 0:
+            break
+        err = abs(eq / target - 1.0)
+        if err < best_err:               # 정수 주식 때문에 ±0.1% 쯤 흔들린다 → 가장 가까운 값
+            best, best_err = cap, err
+        if err < 1e-6:
+            break
+        cap *= target / eq
+    return best
+
+
+def lead_account(prices: dict, p: ManseParams, join, capital: float,
+                 lead_days: int = LEAD_DAYS, cash_flows: dict = None,
+                 end=None) -> tuple:
+    """가상 선행 계좌의 시뮬레이션 + 다음 거래일 주문 → (res, plan).
+
+    join     : 합류일 = 사용자의 첫 주문일
+    capital  : 합류 시점에 실제로 넣는 돈 (사용자 입력 그대로)
+
+    금액 기준(anchor)
+      · 합류일 종가가 아직 없으면 → 마지막 종가의 모델 총자산 = capital (잠정)
+      · 합류일 종가가 나오면      → 합류일 종가의 모델 총자산 = capital (확정, 이후 불변)
+    합류일 주문표
+      · 모델이 들고 있던 물량은 내 계좌에 없다 → 매도 주문을 뺀다
+      · 모델이 합류일 뒤에도 들고 갈 물량은 '합류 매수'(LOC, 매도목표 -0.01)로 맞춘다
+        (종가가 매도목표 이상이면 모델은 팔고 나는 안 사게 되어 같은 상태)
+      · 합류일 종가에 청산(MOC)될 물량은 따라 사지 않는다
+      · 합류 매수 지정가는 전일 종가 +10% 까지 — 지정가 기준 주문금액이 시작 자본을
+        넘으면 (증권사가 지정가로 증거금을 잡는다) 합류 매수 수량을 비율대로 줄인다
+    res["df"] / res["trades"] / res["metrics"] 는 합류일부터만 남기고,
+    전체는 res["df_full"] / res["trades_full"] 에 둔다. res["lead"] 에 계산 내역.
+    자본 조정(cash_flows)은 합류일 **다음 날부터** 반영한다.
+    """
+    def _err(msg):
+        return {"error": msg}, {"error": msg}
+
+    tk = p.ticker.upper()
+    src = prices.get(tk)
+    if src is None or len(src) == 0:
+        return _err(f"{tk} 가격 데이터가 없습니다.")
+    close_s = (src["Close"] if "Close" in getattr(src, "columns", []) else pd.Series(src))
+    idx = pd.Series(close_s).dropna().sort_index().index
+    if end is not None:
+        idx = idx[idx <= pd.Timestamp(end)]
+    join = pd.Timestamp(join).normalize()
+    lead_days = max(int(lead_days or 0), 1)
+    target = float(capital)
+    jpos = int((idx < join).sum())             # 합류 거래일의 위치 (종가가 아직 없으면 len(idx))
+    if jpos == 0 or target <= 0:
+        return _err("가상 선행: 합류일 이전 종가가 없거나 시작 자본이 0 입니다.")
+    joined = jpos < len(idx)
+    spos = max(0, jpos - lead_days)
+    apos = jpos if joined else len(idx) - 1
+    mode_frame = build_mode_frame(p, prices)
+    try:
+        cap = _lead_capital(prices, p, idx[spos], idx[apos], target, mode_frame)
+    except ValueError as e:
+        return _err(str(e))
+    q = replace(p, principal=cap)
+    flows = {d: f for d, f in (cash_flows or {}).items()
+             if pd.Timestamp(d).normalize() > join}
+    res = run_backtest(prices, q, start=idx[spos], end=end, mode_frame=mode_frame,
+                       cash_flows=flows)
+    if "error" in res:
+        return _err(res["error"])
+    plan = build_order_plan(prices, q, bt_result=res)
+    if "error" in plan:
+        return res, plan
+
+    df, tr = res["df"], res["trades"]
+    if joined:
+        view = df[df.index >= idx[jpos]].copy()
+        for c in ("실현손익", "당일실현", "매도일", "매도체결"):   # 합류일의 매도는 합류 전 물량
+            if c in view.columns:
+                view.iloc[0, view.columns.get_loc(c)] = None
+        tview = (tr[tr["매도일"].isna() | (pd.to_datetime(tr["매도일"]) > idx[jpos])]
+                 if len(tr) else tr)
+    else:
+        view = df.iloc[[-1]].copy()
+        tview = tr[tr["매도일"].isna()] if len(tr) else tr
+    res["df_full"], res["trades_full"] = df, tr
+    res["df"], res["trades"] = view, tview
+    res["metrics"] = _calc_metrics(
+        view, tview, replace(p, principal=float(view["총자산"].iloc[0])), view.index)
+    res["by_level"], res["by_tier"] = _calc_breakdown(tview)
+    res["lead"] = {"join": join, "capital": target, "days": lead_days,
+                   "engine_start": idx[spos], "engine_capital": cap,
+                   "anchor": idx[apos], "joined": joined}
+
+    if not joined:
+        nxt = pd.Timestamp(plan["주문일"]).normalize()
+        if nxt < join:
+            plan["orders"] = []
+            plan["message"] = (f"가상 선행 합류일({join.date()}) 전입니다 — "
+                               f"{nxt.date()} 주문은 없습니다.")
+            return res, plan
+        cap_px = floor2(float(plan["전일종가"]) * _LEAD_PX_CAP)
+        buys = [o for o in plan["orders"] if "매수" in str(o.get("구분", ""))]
+        extra, n_moc, n_sell = [], 0, 0
+        for h in (plan.get("보유") or []):
+            qty = int(h.get("qty") or 0)
+            if qty <= 0:
+                continue
+            n_sell += 1
+            stop = h.get("stop_date")
+            stop = None if stop is None or pd.isna(stop) else pd.Timestamp(stop).normalize()
+            if stop is not None and stop <= nxt:
+                n_moc += 1               # 오늘 종가에 청산될 물량 — 사자마자 파는 셈이라 생략
+                continue
+            px = min(round(float(h["sell_target"]) - 0.01, 2), cap_px)
+            extra.append({"구분": f"매수 LOC (합류·티어{h.get('tier')})",
+                          "티어": h.get("tier"), "주문가": px, "수량": qty,
+                          "금액": round(px * qty, 2), "손절예정": None})
+        budget = target - sum(float(o.get("금액") or 0) for o in buys)
+        need = sum(o["금액"] for o in extra)
+        cut = 1.0
+        if extra and need > budget > 0:
+            cut = budget / need
+            for o in extra:
+                o["수량"] = int(o["수량"] * cut)
+                o["금액"] = round(o["주문가"] * o["수량"], 2)
+            extra = [o for o in extra if o["수량"] > 0]
+        plan["orders"] = buys + extra
+        plan["예수금"] = target          # 합류일의 내 계좌는 전액 현금 (모델 예수금이 아니라)
+        msg = [f"🚀 가상 선행 합류일 — {lead_days}거래일 전부터 돌린 모델에 오늘 종가로 합류합니다."]
+        if n_sell:
+            msg.append(f"모델 보유 {n_sell}건의 매도 주문은 뺐습니다 (내 계좌에 없는 물량).")
+        if extra:
+            msg.append(f"'합류' 매수 {len(extra)}건 = 모델이 계속 들고 갈 물량을 오늘 종가에 맞춰 사는 주문.")
+        if cut < 1.0:
+            msg.append(f"지정가 기준 주문금액이 시작 자본을 넘어 합류 매수 수량을 {(1 - cut) * 100:.0f}% 줄였습니다.")
+        if n_moc:
+            msg.append(f"모델이 오늘 종가에 파는 {n_moc}건은 따라 사지 않습니다 — 내일부터 같은 상태.")
+        if not plan["orders"]:
+            msg.append("오늘은 주문이 없습니다.")
+        plan["message"] = " ".join(msg)
+    return res, plan

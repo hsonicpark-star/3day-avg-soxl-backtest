@@ -40,7 +40,7 @@ from manse_engine import (  # noqa: E402
     ManseParams, LevelParam, TierParam,
     default_params, params_to_dict, params_from_dict, preset_to_params,
     build_mode_frame, run_backtest, build_order_plan, center_price,
-    build_weekly_closes, simple_rsi,
+    build_weekly_closes, simple_rsi, lead_account, LEAD_DAYS,
 )
 from common.config import (  # noqa: E402
     _IS_CLOUD, _CONFIG, load_config, save_config, _get_gspread_client,
@@ -1918,7 +1918,8 @@ _MANSE_PRESETS = [
         "help": ("이평선(QQQ 120일 · 바닥 -0.5% · 천장 6%) 2티어 — 1티어 0.001% 스위치 (1주 미만이어도 1주 매수)\n"
                  "CAGR · MDD\n"
                  "2016~2026-12 Calmar 4.37 · 2016~2024 만 보면 3.49 (12/2 강건성 점검 기준)\n"
-                 "⚠️ 이평일수·천장경계·중간 매수목표가 뾰족한 봉우리 — 값 그대로 쓸 것"),
+                 "⚠️ 이평일수·천장경계·중간 매수목표가 뾰족한 봉우리 — 값 그대로 쓸 것\n"
+                 "🚀 새로 시작하면 박자가 어긋나 성과표보다 위험이 큼 — 계좌 등록 때 '가상 선행으로 시작' 권장"),
         "mode_basis": "이평선",
         "profit_comp": 0.67, "loss_comp": 0.44, "renew_cycle": 1,
         "extra_range": -0.20, "order_type": "추가 주문 건수 고정",
@@ -2073,6 +2074,16 @@ def _match_preset(p: ManseParams) -> str:
 # ══════════════════════════════════════════════════════════
 # 탭3: 오늘의 주문표 & 계좌관리
 # ══════════════════════════════════════════════════════════
+_LEAD_HELP = (
+    "시작일에는 합류일(첫 주문일)을, 시작 자본에는 실제로 넣을 돈을 그대로 입력합니다. "
+    f"엔진은 합류일의 {LEAD_DAYS}거래일(약 6개월) 전부터 돌린 모델을 쓰고, "
+    "합류일 종가의 모델 총자산이 시작 자본과 같아지도록 금액을 자동으로 맞춥니다. "
+    "새로 시작한 모델은 1티어 스위치가 임의 상태라 오래 돌린 모델과 박자가 다릅니다 — "
+    "과거 검증에서는 오래 돌린 모델 쪽이 급락 구간에서 덜 무너졌습니다 (이평-2T-as 에서 차이가 가장 뚜렷).")
+_LEAD_WARN = ("⚠️ 이미 매매 중인 계좌에서 가상 선행을 켜거나 끄면 모델 보유 내역이 실계좌와 어긋납니다 — "
+              "새 계좌이거나 보유가 없을 때만 바꾸세요.")
+
+
 def _acct_params(acct: dict) -> ManseParams:
     raw = acct.get("params")
     p = params_from_dict(raw) if raw else preset_to_params(_MANSE_PRESETS[0])
@@ -2278,6 +2289,14 @@ def build_account_store(acct: dict) -> dict:
                 "deposit": float(h.get("조정금액", 0))}
         except Exception:
             pass
+    _lead = int(acct.get("lead_days", 0) or 0)
+    if _lead > 0:
+        # 가상 선행 — os_start = 합류일 · os_capital = 실제 넣은 돈 (엔진 시작일·자본은 역산)
+        res, plan = lead_account(prices, p, acct.get("os_start"), float(p.principal),
+                                 _lead, cash_flows, end=str(datetime.today().date()))
+        if "error" in res:
+            raise RuntimeError(res["error"])
+        return {"res": res, "plan": plan, "warn": warn}
     res = run_backtest(prices, p, start=acct.get("os_start"),
                        end=str(datetime.today().date()),
                        cash_flows=cash_flows)
@@ -2537,6 +2556,14 @@ def render_ordersheet_tab(params: dict):
         if _pre_tk and _pre_tk != (new_tk or "SOXL"):
             st.warning(f"이 프리셋은 **{_pre_tk}** 기준으로 검증된 값입니다. "
                        f"종목을 {_pre_tk} 로 입력하세요 (지금: {new_tk or 'SOXL'}).")
+        new_lead = st.checkbox("🚀 가상 선행으로 시작 — 6개월 전부터 돌린 모델에 합류",
+                               value=False, key="ms_new_acct_lead", help=_LEAD_HELP)
+        if new_lead:
+            _cap("시작일 = 합류일(첫 주문일) · 시작 자본 = 실제 넣을 돈 그대로. "
+                 "엔진 시작일과 금액은 자동으로 계산합니다.")
+        elif "2T-as" in _MANSE_PRESETS[pi]["label"]:
+            st.info("💡 이 프리셋은 시작일(박자)에 민감합니다 — **가상 선행으로 시작**을 권장합니다. "
+                    "새로 시작하면 성과표보다 위험이 큽니다.")
         if st.button("✅ 계좌 등록", type="primary", key="ms_add_acct",
                      use_container_width=True):
             nm = new_name.strip()
@@ -2556,6 +2583,8 @@ def render_ordersheet_tab(params: dict):
                     "params": params_to_dict(
                         preset_to_params(pre, new_tk or "SOXL", new_cap)),
                 }
+                if new_lead:
+                    accounts[nm]["lead_days"] = LEAD_DAYS
                 cfg["accounts"] = accounts
                 _save_cfg(cfg)
                 st.success(f"✅ '{nm}' 계좌 등록 완료 (프리셋: {pre['label']})")
@@ -2758,10 +2787,17 @@ def _render_account(name: str, acct: dict, cfg: dict, idx: int):
         if _dups:
             st.warning(f"⚠️ 탭 이름 '{new_sheet}' 이 계좌 **{', '.join(_dups)}** "
                        f"와 겹칩니다 — 주문이 서로 덮어써집니다.")
+        _cur_lead = int(acct.get("lead_days", 0) or 0)
+        _sync_widget(f"ms_{sfx}_lead", _cur_lead > 0)
+        new_lead = st.checkbox("🚀 가상 선행 (시작일 = 합류일 · 시작 자본 = 실제 넣은 돈)",
+                               key=f"ms_{sfx}_lead", help=_LEAD_HELP)
+        if new_lead != (_cur_lead > 0):
+            st.warning(_LEAD_WARN)
         if st.button("💾 계좌 설정 저장", key=f"ms_{sfx}_savea",
                      use_container_width=True):
             acct.update({"os_start": str(new_start), "os_capital": float(new_cap),
-                         "data_source": new_src, "gs_sheet": new_sheet.strip()})
+                         "data_source": new_src, "gs_sheet": new_sheet.strip(),
+                         "lead_days": ((_cur_lead or LEAD_DAYS) if new_lead else 0)})
             acct["params"] = params_to_dict(p)
             cfg["accounts"][name] = acct
             _save_cfg(cfg)
@@ -2851,6 +2887,16 @@ def _render_account(name: str, acct: dict, cfg: dict, idx: int):
         st.error(plan["error"])
         return
     df, trades, m = res["df"], res["trades"], res["metrics"]
+    _lead = res.get("lead")
+    if _lead:
+        _D = "\\$"
+        st.info(
+            f"🚀 **가상 선행** — 합류일 {_lead['join'].date()} · 투입금 {_D}{_lead['capital']:,.0f} · "
+            f"엔진은 {_lead['engine_start'].date()} 부터 (엔진 시작 자본 {_D}{_lead['engine_capital']:,.0f} · 자동 계산 · "
+            + (f"{_lead['anchor'].date()} 종가 기준 확정)" if _lead["joined"]
+               else f"{_lead['anchor'].date()} 종가 기준 잠정 — 합류일 종가가 나오면 확정)")
+            + ("  \n아래 현황·성과는 합류일부터입니다." if _lead["joined"]
+               else "  \n아직 합류 전입니다 — 아래 평가금·보유 포지션은 모델의 것이고, 내 계좌는 전액 현금입니다."))
 
     # ── 모드 & 지표 카드 ──
     st.markdown("#### 📊 현황")
@@ -3910,6 +3956,9 @@ def _render_builtin_preset_stats():
         "**위쪽 4종은 원본 시트로 2011-01-03 ~ 2026-08-20 전 구간(3,931 거래일) 검증 완료**되었습니다.\n\n"
         "> 📐 **이평-2T-as** — 원본 시트 대조 없이 앱 엔진으로 계산한 값입니다." + _as16 + "\n"
         "> 2026년 10~11월 급락 때도 MDD -34.3%를 지켜 기존 4종보다 낙폭이 훨씬 작았습니다.\n"
+        "> 🚀 다만 이 숫자는 **오래 돌린 모델** 기준입니다. 새로 시작하면 박자가 어긋나 급락을 그대로 맞을 수 있어 "
+        "(2026-10-06 시작은 -74%), 계좌를 만들 때 **가상 선행으로 시작**을 권장합니다 — "
+        "2012년 이후 모든 진입일에서 진입 후 60거래일 최악 수익이 -47.5% → -26.1% 로 줄었습니다.\n"
         "> 1티어는 비중 0.001% 스위치라 시드가 1주 값에 못 미쳐도 **1주를 사서** 2티어로 넘어갑니다.\n"
         "> ⚠️ 이평일수(120일)·천장 경계(6%)·중간 2티어 매수목표(6.5%)를 조금만 바꿔도 성과가 크게 떨어지는 "
         "**뾰족한 값**입니다 — 값 그대로 쓰고, 실운용은 소액·추적용으로 시작하세요." + "\n\n"
