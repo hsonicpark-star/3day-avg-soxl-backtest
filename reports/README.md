@@ -455,3 +455,4 @@ MDD −41.9% (10/16), 현재 DD −38.9%. 10/19 매도 −$68,783는 평가손�
 | `t16/t16_combo_exp.py` | 🧪 TQ 5T 최적화 포함 재평가 — 2011~ 전 프리셋, 학습 구간 밖(2011~14 · 9/29~) 따로 (결과 `t16_combo_exp.txt`) |
 | `t16/start_timing.py` | '박자' 점검 — 시작일을 하루씩 민 40개 비교 (2T-as 는 단기 x2.14 까지 벌어짐, 16분할 x1.07) · 상세 `start_timing_detail.py` |
 | `t16/stagger.py` · `stagger_h2.py` | 박자 분산(계좌 쪼개기·분할 투입) 검증, 2026 하반기 시작일별 수익, 10/6 시작 -74% 원인(하루 엇박자) |
+| `t16/prestart.py` · `prestart_robust.py` | 가상 선행 진입 검증 — 새로 시작 vs 3개월 이상 전에 시작한 모델에 합류. 전체 기간 최악 MDD -53.7% → -34.3%, 평균 이점은 변형 25개 전부 양수 (결과 `prestart.txt` · `prestart_robust.txt`) |
