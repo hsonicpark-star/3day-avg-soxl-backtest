@@ -2556,14 +2556,24 @@ def render_ordersheet_tab(params: dict):
         if _pre_tk and _pre_tk != (new_tk or "SOXL"):
             st.warning(f"이 프리셋은 **{_pre_tk}** 기준으로 검증된 값입니다. "
                        f"종목을 {_pre_tk} 로 입력하세요 (지금: {new_tk or 'SOXL'}).")
+        # 이평-2T-as 는 가상 선행이 기본 — 프리셋을 바꾼 순간에만 체크 상태를 맞춘다
+        # (value= 대신 session_state: 사용자가 직접 바꾼 체크는 같은 프리셋 안에서 유지)
+        _is_2t = "2T-as" in _MANSE_PRESETS[pi]["label"]
+        if st.session_state.get("_ms_new_lead_for") != pi:
+            st.session_state["_ms_new_lead_for"] = pi
+            st.session_state["ms_new_acct_lead"] = _is_2t
         new_lead = st.checkbox("🚀 가상 선행으로 시작 — 6개월 전부터 돌린 모델에 합류",
-                               value=False, key="ms_new_acct_lead", help=_LEAD_HELP)
+                               key="ms_new_acct_lead", help=_LEAD_HELP)
         if new_lead:
             _cap("시작일 = 합류일(첫 주문일) · 시작 자본 = 실제 넣을 돈 그대로. "
-                 "엔진 시작일과 금액은 자동으로 계산합니다.")
-        elif "2T-as" in _MANSE_PRESETS[pi]["label"]:
-            st.info("💡 이 프리셋은 시작일(박자)에 민감합니다 — **가상 선행으로 시작**을 권장합니다. "
-                    "새로 시작하면 성과표보다 위험이 큽니다.")
+                 "엔진 시작일과 금액은 자동으로 계산합니다."
+                 + (" (이평-2T-as 는 기본으로 켜집니다)" if _is_2t else ""))
+        elif _is_2t:
+            st.warning("⚠️ **이 프리셋은 가상 선행을 강력 추천합니다 — 다시 체크해 주세요.**  \n"
+                       "새로 시작하면 박자가 어긋나 급락을 그대로 맞을 수 있습니다. "
+                       "2026-10-06 에 새로 시작한 경우 -74%, 가상 선행은 +27% 였고, "
+                       "2012년 이후 모든 진입일에서 진입 후 60거래일 최악 수익이 -47.5% → -26.1% 로 줄었습니다. "
+                       "성과표의 숫자도 가상 선행 기준입니다.")
         if st.button("✅ 계좌 등록", type="primary", key="ms_add_acct",
                      use_container_width=True):
             nm = new_name.strip()
