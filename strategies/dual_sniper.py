@@ -937,12 +937,49 @@ def _load_ds_daily(acct_name=""):
     return pd.DataFrame()
 
 
+def _fetch_ds_daily_sheet(acct_name=""):
+    """구글시트 `ds_{계좌}_일별매매` 탭 → DataFrame (없거나 gs_url 미설정이면 빈 DF).
+
+    Cloud 는 파일시스템이 임시라 서버가 재시작되면 로컬 CSV 가 사라진다 — 영구 기록은 이 탭이다."""
+    gs_url = str(_load_ds_config().get("gs_url", "")).strip()
+    if not gs_url:
+        return pd.DataFrame()
+    try:
+        from common.config import _get_gspread_client
+        safe = (acct_name or "기본계좌").replace(" ", "_").replace("/", "_").replace("\\", "_")
+        cells = _get_gspread_client().open_by_url(gs_url).worksheet(f"ds_{safe}_일별매매").get_all_values()
+        if len(cells) < 2 or "날짜" not in cells[0]:
+            return pd.DataFrame()
+        df = pd.DataFrame(cells[1:], columns=cells[0])
+        df = df[df["날짜"].astype(str).str.strip() != ""]
+        for c in df.columns:
+            if c not in ("날짜", "매매", "모드", "티어"):
+                df[c] = pd.to_numeric(df[c], errors="coerce")
+        return df.drop_duplicates("날짜", keep="last").sort_values("날짜").reset_index(drop=True)
+    except Exception:
+        return pd.DataFrame()
+
+
+def _restore_ds_daily_from_sheet(acct_name=""):
+    """로컬 일별 기록을 구글시트 기록으로 바꿔 놓는다 (수동 보정용). 반환: 불러온 행 수 (0 = 실패)."""
+    df = _fetch_ds_daily_sheet(acct_name)
+    if df.empty:
+        return 0
+    os.makedirs(_DS_CONFIG_DIR, exist_ok=True)
+    df.to_csv(_ds_daily_path(acct_name), index=False, encoding="utf-8-sig")
+    return len(df)
+
+
 def _save_ds_daily(acct_name, daily_df):
     """B방식 누적: 기존 날짜 보존, 새 날짜만 추가 → 병합본 반환. Cloud: GSheets 동기화."""
     os.makedirs(_DS_CONFIG_DIR, exist_ok=True)
     daily_df = daily_df.copy()
     daily_df["날짜"] = daily_df["날짜"].astype(str)
     path = _ds_daily_path(acct_name)
+    if not os.path.exists(path):
+        # 로컬 기록이 없으면(서버 재시작 등) 시트의 영구 기록부터 되살린다 —
+        # 그러지 않으면 과거 날짜가 전부 '지금 설정'으로 다시 계산돼 B방식이 깨진다.
+        _restore_ds_daily_from_sheet(acct_name)
     if os.path.exists(path):
         old = pd.read_csv(path, encoding="utf-8-sig")
         old["날짜"] = old["날짜"].astype(str)
@@ -1837,6 +1874,18 @@ def _render_ds_account(acct_key, acct_data, cfg, p, idx):
                    f"총 {len(daily_hist)}일 (매수 {nb}회 / 매도 {ns_}회)")
         st.info("ℹ️ 이 기록은 **주문표 로드 시점마다 누적 저장**된 데이터입니다 (B방식). "
                 "파라미터를 변경해도 **과거 기록은 변경되지 않습니다.**")
+        if str(cfg.get("gs_url", "")).strip():
+            with st.expander("🔧 기록 보정 — 구글시트 기록으로 다시 불러오기"):
+                st.caption(f"구글시트 `ds_{acct_key}_일별매매` 탭이 영구 기록입니다. 시트에서 기록을 "
+                           "고쳤거나 화면의 표가 시트와 다를 때, 화면 쪽 기록을 시트 내용으로 바꿉니다. "
+                           "(시트는 바뀌지 않습니다)")
+                if st.button("📥 시트 기록으로 다시 불러오기", key=f"ds_daily_restore{sfx}"):
+                    _n = _restore_ds_daily_from_sheet(acct_key)
+                    if _n:
+                        st.success(f"✅ 시트 기록 {_n}일치를 불러왔습니다.")
+                        st.rerun()
+                    else:
+                        st.error("시트에서 기록을 읽지 못했습니다. 탭 이름과 공유 권한을 확인하세요.")
         _show = daily_hist.iloc[::-1].reset_index(drop=True)
         st.dataframe(_show, use_container_width=True, hide_index=True,
                      height=min(38 + 35 * len(_show), 480))
