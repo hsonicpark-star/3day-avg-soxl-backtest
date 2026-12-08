@@ -1059,10 +1059,18 @@ def _infer_mode_from_orders(rows, c1, c2, ds_p):
               "후보_공격FI+": ag_plus, "후보_공격FI-": ag_minus, "후보_방어": sf_k}
     if buys:
         bp = buys[0]
-        cands = [("공격", ag_plus), ("공격", ag_minus), ("방어", sf_k)]
+        cands = [("방어", sf_k), ("공격", ag_plus), ("공격", ag_minus)]
         best = min(cands, key=lambda c: abs(c[1] - bp))
         if abs(best[1] - bp) < 0.15:
+            # 다른 모드의 후보가도 똑같이 가까우면(1센트 이내 차이) 가릴 수 없다
+            other = min(abs(c[1] - bp) for c in cands if c[0] != best[0])
+            if other - abs(best[1] - bp) < 0.0101:
+                return None, detail
             return best[0], detail
+        # 매수가가 어느 후보가와도 안 맞음 = 원본 시트가 아직 이전 거래일 주문 (미갱신) → 역산하지 않는다.
+        # 예전에는 아래 매도 패턴으로 넘어가 '공격'으로 오판했다 (2026-11-27 사고 —
+        # scripts/dual_sniper_mode_update.py 의 _infer_mode 와 같은 규칙).
+        return None, detail
     # 매수 없으면 매도 패턴으로 판정.
     # 방어 시그니처 = '동일 가격 매도 2건 이상'(그룹 MA청산). 공격은 티어별 가격이 전부 다름.
     # 주의: 공격 잔여 익절(다른 가격)이 방어 청산과 섞일 수 있으므로 max-min 방식은 오판
@@ -1545,10 +1553,16 @@ def _render_ds_account(acct_key, acct_data, cfg, p, idx):
                             if (_od is not None and _prev_mode and m_inf != _prev_mode
                                     and pd.Timestamp(_ld).isocalendar()[:2]
                                     == pd.Timestamp(_od).isocalendar()[:2]):
+                                # 모드는 그 주의 첫 거래일에만 정해진다 → 주중 전환으로 나온 역산은 버리고
+                                # 이번 주 모드를 유지한다 (공유 저장도 하지 않음).
                                 st.warning(
                                     f"⚠️ **주중 모드 전환 감지** ({_ld.date()} {_prev_mode} → "
                                     f"{_od.date()} {m_inf}) — 원전략은 주 첫 거래일에만 전환합니다. "
-                                    f"역산 오류일 수 있으니 원본 주문을 직접 확인하세요!")
+                                    f"역산 결과를 쓰지 않고 **이번 주 모드({_prev_mode})를 유지**합니다. "
+                                    f"원본 시트가 아직 갱신 전일 수 있습니다.")
+                                forced = _prev_mode
+                                shared_today = None
+                                algoc_info["mode"] = _prev_mode
                         except Exception:
                             pass
                 else:
