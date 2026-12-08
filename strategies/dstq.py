@@ -807,7 +807,14 @@ def _render_account(acct_key: str, acct: dict, cfg: dict, idx: int):
         adj_amt = ad1.number_input("조정 금액 ($)", value=0.0, step=500.0, key=f"dq_adj_a{sfx}")
         adj_memo = ad1.text_input("메모 (선택)", value="", key=f"dq_adj_m{sfx}",
                                   placeholder="예: 11월 적립 / 일부 출금")
-        if ad2.button("💰 적용", key=f"dq_adj_btn{sfx}", disabled=(adj_amt == 0)):
+        _dup = any(str(a.get("날짜")) == adj_date.strftime("%Y-%m-%d")
+                   and abs(float(a.get("조정금액", 0)) - float(adj_amt)) < 0.005 for a in adj)
+        _dup_ok = True
+        if _dup and adj_amt != 0:
+            _dup_ok = ad1.checkbox(
+                f"⚠️ {adj_date} 에 같은 금액({adj_amt:+,.0f})이 이미 있습니다 — 한 번 더 넣는 게 맞습니다",
+                key=f"dq_adj_dupok{sfx}")
+        if ad2.button("💰 적용", key=f"dq_adj_btn{sfx}", disabled=(adj_amt == 0 or not _dup_ok)):
             adj.append({"날짜": adj_date.strftime("%Y-%m-%d"), "조정금액": float(adj_amt),
                         "누적자본금": 0.0,
                         "메모": adj_memo.strip() or ("증액" if adj_amt > 0 else "감액")})

@@ -1411,7 +1411,14 @@ def _render_ds_account(acct_key, acct_data, cfg, p, idx):
         adj_amt = ad1.number_input("조정 금액 ($)", value=0.0, step=500.0, key=f"ds_adj_a{sfx}")
         adj_memo = ad1.text_input("메모 (선택)", value="", key=f"ds_adj_m{sfx}",
                                   placeholder="예: 6월 적립 / 일부 출금 / 배당 재투자")
-        if ad2.button("💰 적용", key=f"ds_adj_btn{sfx}", disabled=(adj_amt == 0)):
+        _adj_dup = any(str(a.get("날짜")) == adj_date.strftime("%Y-%m-%d")
+                       and abs(float(a.get("조정금액", 0)) - float(adj_amt)) < 0.005 for a in adj)
+        _adj_ok = True
+        if _adj_dup and adj_amt != 0:
+            _adj_ok = ad1.checkbox(
+                f"⚠️ {adj_date} 에 같은 금액({adj_amt:+,.0f})이 이미 있습니다 — 한 번 더 넣는 게 맞습니다",
+                key=f"ds_adj_dupok{sfx}")
+        if ad2.button("💰 적용", key=f"ds_adj_btn{sfx}", disabled=(adj_amt == 0 or not _adj_ok)):
             _memo = adj_memo.strip() or ("증액" if adj_amt > 0 else "감액")
             adj.append({"날짜": adj_date.strftime("%Y-%m-%d"), "조정금액": float(adj_amt),
                         "누적자본금": 0.0, "메모": _memo})
@@ -1662,20 +1669,43 @@ def _render_ds_account(acct_key, acct_data, cfg, p, idx):
                     _op = float(str(_oo[2]).replace(",", ""))           # 가격
                 except Exception:
                     _op = None                                          # MOC 등 가격 없음
-                _orig.append((_og, _md, _op))
+                try:
+                    _oq = int(float(str(_oo[3]).replace(",", ""))) if len(_oo) > 3 else 0
+                except Exception:
+                    _oq = 0
+                _orig.append((_og, _md, _op, _oq))
+
+        # 원본 대조는 가격뿐 아니라 **수량**도 본다. (2026-12-08: 가격만 비교해, 자본 조정이
+        # 중복 입력돼 수량이 7% 작게 나가는데도 '일치'로 표시됐다.)
+        # 원본은 방어 매도를 티어별 여러 줄로, 우리는 한 줄로 내므로 같은 (구분, 가격) 끼리 합쳐 비교.
+        def _okey(gubun, method, price):
+            return (gubun, "MOC") if (price is None or method == "MOC") else (gubun, float(price))
+
+        _ours = {}
+        for _o in r["orders"]:
+            if int(_o.get("수량", 0)) > 0:
+                _k = _okey(_o["구분"], _o["거래방법"], _o["가격"])
+                _ours[_k] = _ours.get(_k, 0) + int(_o["수량"])
+        _orig_sum = {}
+        for _og, _md, _op, _oq in (_orig or []):
+            _k = _okey(_og, _md, _op)
+            if _k[1] != "MOC":      # 가격 표기 차이(±1%)는 같은 주문으로 본다 → 가장 가까운 우리 가격에 붙임
+                _near = [k for k in _ours if k[0] == _og and k[1] != "MOC"
+                         and abs(k[1] - _k[1]) / max(k[1], 1) < 0.01]
+                if _near:
+                    _k = min(_near, key=lambda k: abs(k[1] - _k[1]))
+            _orig_sum[_k] = _orig_sum.get(_k, 0) + _oq
 
         def _orig_match(o):
+            """None(대조 안 함) / '✅ 일치' / '⚠️ 수량 다름 (원본 N주)' / '⚠️ 원본없음'."""
             if _orig is None:
                 return None
-            for _og, _md, _op in _orig:
-                if _og != o["구분"]:
-                    continue
-                if o["가격"] is None:                # 우리가 MOC/시장가 → 원본도 가격없음/ MOC 이면 일치
-                    if _op is None or _md == "MOC":
-                        return True
-                elif _op is not None and abs(_op - o["가격"]) / max(o["가격"], 1) < 0.01:
-                    return True
-            return False
+            _k = _okey(o["구분"], o["거래방법"], o["가격"])
+            if _k not in _orig_sum:
+                return "⚠️ 원본없음"
+            if _orig_sum[_k] == _ours.get(_k, 0):
+                return "✅ 일치"
+            return f"⚠️ 수량 다름 (원본 {_orig_sum[_k]:,}주)"
 
         rows = []
         for o in r["orders"]:
@@ -1691,7 +1721,7 @@ def _render_ds_account(acct_key, acct_data, cfg, p, idx):
                     "비고 (계산 근거)": o.get("비고", "")}
             _m = _orig_match(o)
             if _m is not None:
-                _row["원본대조"] = "✅ 일치" if _m else "⚠️ 원본없음"
+                _row["원본대조"] = _m
             rows.append(_row)
 
         def _style(row):
@@ -1703,7 +1733,7 @@ def _render_ds_account(acct_key, acct_data, cfg, p, idx):
                      "color:#E65100;font-weight:bold")
             if "원본대조" in row.index:
                 jx = list(row.index).index("원본대조")
-                s[jx] = ("color:#E65100;font-weight:bold" if "없음" in str(row["원본대조"])
+                s[jx] = ("color:#E65100;font-weight:bold" if "⚠️" in str(row["원본대조"])
                          else "color:#2E7D32")
             return s
         _ord_tab1_ds, _ord_tab2_ds = st.tabs(["📋 매일 주문", "🔄 퉁치기 주문 (자전거래 회피)"])
@@ -1756,7 +1786,21 @@ def _render_ds_account(acct_key, acct_data, cfg, p, idx):
             except Exception as _e_tng_ds:
                 st.error(f"퉁치기 계산 실패: {_e_tng_ds}")
         if _orig is not None:
-            st.caption("🔎 **원본대조(운영자 전용)**: 원본 시트에 없는 주문은 `⚠️ 원본없음`. "
+            _qdiff = [(k, _ours[k], _orig_sum[k]) for k in _ours
+                      if k in _orig_sum and _orig_sum[k] != _ours[k] and _ours[k] > 0]
+            if _qdiff:
+                _ratios = [q_o / q_m for _k2, q_m, q_o in _qdiff]
+                _avg = sum(_ratios) / len(_ratios)
+                _same = max(_ratios) - min(_ratios) < 0.02
+                st.warning(
+                    "⚠️ **원본 시트와 주문 수량이 다릅니다** (가격은 같음). "
+                    + (f"모든 주문이 원본의 약 **{1 / _avg * 100:.0f}%** 크기로 일정하게 다릅니다 → "
+                       "매매 규칙이 아니라 **자본 규모**가 다른 것입니다. 시작 자본과 "
+                       "「💰 자본 조정」 이력(중복 입력·금액·날짜)을 확인하세요."
+                       if _same else
+                       "주문마다 차이 비율이 달라 보유 내역 자체가 원본과 어긋났을 수 있습니다."))
+            st.caption("🔎 **원본대조(운영자 전용)**: 가격과 **수량**을 함께 비교합니다. "
+                       "수량이 다르면 `⚠️ 수량 다름`, 원본 시트에 없는 주문은 `⚠️ 원본없음`. "
                        "표시만 참고용이며 **텔레그램·시트 전송은 우리 엔진 주문 그대로** 나갑니다. "
                        "(일반 유저에겐 이 컬럼이 보이지 않습니다)")
     else:
