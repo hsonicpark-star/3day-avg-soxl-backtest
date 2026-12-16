@@ -722,3 +722,93 @@ def load_prices_resilient(ticker: str, gs_url: str = "", gc=None,
     df = df.copy()
     df.attrs.update(attrs)
     return _slice(df, start, end)
+
+
+# ── OHLC 꼬리 보충 (시가가 필요한 전략용: 듀얼스나이퍼 TQ 등) ─────────
+def patch_ohlc_tail(df: pd.DataFrame, ticker: str, gs_url: str = "", gc=None,
+                    end=None, backup_loader=None) -> tuple:
+    """야후 OHLC 의 '최신 확정 종가' 누락을 만능 스위치와 같은 백업 경로로 보충한다.
+
+    백업 경로는 load_prices_resilient 그대로다
+    (로컬 DB → 야후 최신분 → 사용자 시트 pricedb_{TICKER} → 원본 만능시트 DB 탭).
+    백업에는 종가만 있으므로 보충한 날은 Open/High/Low 를 종가로 채운다
+    → 그날 시가 체결(홀딩 진입·청산)이 있었다면 호출자가 따로 경고해야 한다.
+
+    Args:
+        df: DatetimeIndex + Open/High/Low/Close (야후 무조정). 비어 있어도 된다.
+        end: 이 날짜 이후는 보충하지 않는다 (백테스트 종료일 등).
+        backup_loader: 테스트용 — ticker 를 받아 종가 DataFrame 을 돌려주는 함수.
+
+    Returns: (df, info)
+        info = {expected, last, patched: [Timestamp], closes: {날짜: 종가},
+                source, stale, msg}
+        stale=True  → 보충 후에도 최신 확정 종가가 없다 (주문표가 낡음).
+        msg         → 사용자에게 보여 줄 한 줄 설명 (정상 최신이면 None).
+    """
+    exp = expected_latest_close_date()
+    if exp is not None and end is not None:
+        exp = min(exp, pd.Timestamp(end).normalize())
+    info = {"expected": exp, "last": None, "patched": [], "closes": {},
+            "source": "", "stale": False, "msg": None}
+    tk = ticker.strip().upper()
+
+    if df is None or df.empty:
+        info["stale"] = True
+        info["msg"] = (f"⛔ 야후 파이낸스에서 {tk} 시세(시가·종가)를 전혀 받지 못했습니다. "
+                       f"이 전략은 시가 이력이 필요해 종가 백업만으로는 계산할 수 없습니다.")
+        return df if df is not None else pd.DataFrame(), info
+
+    last = pd.Timestamp(df.index[-1]).normalize()
+    info["last"] = last
+    if exp is None or last >= exp:
+        return df, info
+
+    reason = ""
+    add = pd.DataFrame()
+    try:
+        if backup_loader is not None:
+            backup = backup_loader(tk)
+        else:
+            backup = load_prices_resilient(tk, gs_url=gs_url, gc=gc)
+    except Exception as e:
+        backup = pd.DataFrame()
+        reason = f"백업 조회 실패({type(e).__name__})"
+    if backup is not None and not backup.empty:
+        info["source"] = str(backup.attrs.get("source", "") or "")
+        b = backup["Close"].astype(float)
+        b.index = pd.DatetimeIndex(b.index).normalize()
+        b = b[(b.index > last) & (b.index <= exp)]
+        if not b.empty:
+            ok, why = _jump_ok(float(df["Close"].iloc[-1]), b.to_numpy())
+            if ok:
+                add = pd.DataFrame({c: b.to_numpy() for c in df.columns
+                                    if c in ("Open", "High", "Low", "Close")},
+                                   index=b.index)
+            else:
+                reason = f"백업 값이 직전 종가와 너무 달라 버림({why})"
+        elif not reason:
+            reason = (f"백업 값이 검증에서 거부됨({info['source']})" if "거부" in info["source"]
+                      else "백업에도 해당 날짜 종가 없음")
+    elif not reason:
+        reason = "백업 데이터 없음"
+
+    if not add.empty:
+        out = pd.concat([df, add[df.columns.intersection(add.columns)]]).sort_index()
+        out = out[~out.index.duplicated(keep="first")]
+        info["patched"] = list(add.index)
+        info["closes"] = {d: float(add.loc[d, "Close"]) for d in add.index}
+        df = out
+
+    new_last = pd.Timestamp(df.index[-1]).normalize()
+    info["stale"] = new_last < exp
+    src = f" ({info['source']})" if info["source"] else ""
+    if info["patched"] and not info["stale"]:
+        vals = ", ".join(f"{d.strftime('%m/%d')}=${c:,.2f}" for d, c in info["closes"].items())
+        info["msg"] = (f"⚠️ 야후 파이낸스에 {tk} 최신 종가가 없어 백업에서 가져왔습니다{src}: {vals}")
+    elif info["stale"]:
+        got = (f" 일부만 보충({', '.join(d.strftime('%m/%d') for d in info['patched'])})."
+               if info["patched"] else "")
+        info["msg"] = (f"⛔ {tk} {exp.date()} 종가를 야후와 백업(로컬 DB·구글시트) 어디에서도 "
+                       f"받지 못했습니다 — {reason or '원인 불명'}.{got} "
+                       f"마지막 확정 종가는 {new_last.date()} 입니다.")
+    return df, info

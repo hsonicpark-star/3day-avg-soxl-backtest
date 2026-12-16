@@ -667,3 +667,26 @@ def daily_view(log: pd.DataFrame) -> pd.DataFrame:
     for c in ("시가", "종가", "매수LOC", "매도LOC", "실현손익", "예수금", "총자산", "손익률(%)"):
         d[c] = pd.to_numeric(d[c], errors="coerce").round(2)
     return d[DAILY_COLS].reset_index(drop=True)
+
+
+def backfill_open_risk(log: pd.DataFrame, patched_dates) -> list:
+    """백업으로 보충한 날(시가=종가로 대신 채움) 중 '시가 체결'이 걸린 날 목록.
+
+    전일 종가에서 매수/매도 신호가 나면 다음 거래일 시가에 홀딩 진입·청산이 체결된다.
+    그 날의 시가를 모르면 체결가·수량·LOO 미체결 판정이 실제와 다를 수 있다.
+    Returns: [(날짜, "매수 신호"|"매도 신호"), ...]
+    """
+    if log is None or log.empty or not patched_dates:
+        return []
+    lg = log[["날짜", "신호"]].copy()
+    lg["날짜"] = pd.to_datetime(lg["날짜"]).dt.normalize()
+    lg = lg.sort_values("날짜").reset_index(drop=True)
+    out = []
+    for d in sorted(pd.Timestamp(x).normalize() for x in patched_dates):
+        prev = lg[lg["날짜"] < d]
+        if prev.empty:
+            continue
+        sig = str(prev["신호"].iloc[-1] or "")
+        if sig:
+            out.append((d, sig))
+    return out

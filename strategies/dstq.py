@@ -27,7 +27,7 @@ from common.config import _IS_CLOUD
 from common.data import filter_incomplete_today, next_trading_date
 from common.telegram import _send_telegram, render_telegram_help_popover
 from dstq_engine import (DEFAULTS, EXIT_BREAK, EXIT_TP, MODE_DEF, MODE_HOLD, account_adjustments,
-                         account_params, build_order_text, can_tungchigi,
+                         account_params, backfill_open_risk, build_order_text, can_tungchigi,
                          compute_account_orders, compute_stats, daily_view,
                          normalize_accounts, order_rows, run_backtest,
                          yearly_returns)
@@ -156,6 +156,39 @@ def _load_ohlc(ticker: str, end_str: str) -> pd.DataFrame:
         if attempt < 2:
             time.sleep(2 + 2 * attempt)
     return pd.DataFrame()
+
+
+def _user_gs_url() -> str:
+    """만능 스위치와 같은 사용자 스프레드시트 URL (pricedb_{TICKER} 백업 탭이 있는 곳)."""
+    try:
+        if _IS_CLOUD and st.session_state.get("logged_in"):
+            return str(st.session_state.get("user_settings", {}).get("gs_url", "")).strip()
+        from common.config import load_config
+        return str(load_config().get("gs_url", "")).strip()
+    except Exception:
+        return ""
+
+
+@st.cache_data(show_spinner=False, ttl=600)
+def _load_ohlc_backed(ticker: str, end_str: str, gs_url: str = ""):
+    """주문표용 OHLC — 야후 최신 종가가 빠졌으면 만능 스위치와 같은 백업 경로로 보충.
+
+    백업 경로(common.pricedb.load_prices_resilient):
+      로컬 DB → 야후 최신분 → 사용자 시트 pricedb_{TICKER} → 원본 만능시트 DB 탭.
+    Returns: (df, info) — info 는 pricedb.patch_ohlc_tail 참고.
+    """
+    from common import pricedb
+    df = _load_ohlc(ticker, end_str)
+    return pricedb.patch_ohlc_tail(df, ticker, gs_url=gs_url, end=end_str)
+
+
+def _load_for_orders(ticker: str) -> tuple:
+    """오늘 주문용 데이터. 최신 종가를 끝내 못 받으면 RuntimeError (외부 발송·시트 전송 차단용)."""
+    df, info = _load_ohlc_backed(ticker, str(date.today()), _user_gs_url())
+    if df is None or df.empty or info.get("stale"):
+        raise RuntimeError((info.get("msg") or f"⛔ {ticker} 최신 종가 미확보")
+                           + " 낡은 주문을 보내지 않도록 전송을 중단했습니다.")
+    return df, info
 
 
 @st.cache_data(show_spinner=False, ttl=3600)
@@ -841,16 +874,25 @@ def _render_account(acct_key: str, acct: dict, cfg: dict, idx: int):
     # ── 5) 주문표 로드 ──
     if st.button("📋 주문표 로드", type="primary", key=f"dq_load{sfx}", use_container_width=True):
         try:
-            df = _load_ohlc(ticker, str(date.today()))
+            df, dinfo = _load_ohlc_backed(ticker, str(date.today()), _user_gs_url())
             if df.empty:
-                raise RuntimeError(f"{ticker} 가격 데이터를 불러오지 못했습니다 (야후 일시 장애 가능)")
+                raise RuntimeError(dinfo.get("msg")
+                                   or f"{ticker} 가격 데이터를 불러오지 못했습니다 (야후 일시 장애 가능)")
             _nd = next_trading_date(pd.Timestamp(df.index[-1]).date() + timedelta(days=1))
             r = compute_account_orders(df, acct, next_day=_nd)
             if r.get("error"):
                 raise RuntimeError(r["error"])
-            if not r["log"].empty:
+            r["data_info"] = dinfo
+            r["open_risk"] = backfill_open_risk(r["log"], dinfo.get("patched"))
+            # 백업으로 채운 날(시가=종가 가정)은 누적 기록에서 뺀다 — 기록은 한 번 쓰면
+            # 바뀌지 않으므로, 야후 실제 시가가 들어온 뒤의 로드에서 저장되게 한다.
+            _keep = r["log"]
+            if dinfo.get("patched") and not _keep.empty:
+                _pd = {pd.Timestamp(x).normalize() for x in dinfo["patched"]}
+                _keep = _keep[~pd.to_datetime(_keep["날짜"]).dt.normalize().isin(_pd)]
+            if not _keep.empty:
                 try:    # B방식 누적: 이번 로드의 일별 행을 계좌 기록에 추가 (기존 날짜 불변)
-                    _save_rec("daily", acct_key, daily_view(r["log"]), "일별매매")
+                    _save_rec("daily", acct_key, daily_view(_keep), "일별매매")
                 except Exception:
                     pass
         except Exception as e:
@@ -866,7 +908,25 @@ def _render_account(acct_key: str, acct: dict, cfg: dict, idx: int):
     # ── 요약 카드 ──
     base_day = pd.Timestamp(r["base_date"]).date()
     next_day = next_trading_date(base_day + timedelta(days=1))
-    if (date.today() - base_day).days > 5:
+    dinfo = r.get("data_info") or {}
+    stale = bool(dinfo.get("stale"))
+    if stale:
+        exp = dinfo.get("expected")
+        today_nd = (next_trading_date(pd.Timestamp(exp).date() + timedelta(days=1))
+                    if exp is not None else None)
+        st.error(f"{dinfo.get('msg') or '⛔ 최신 확정 종가 미확보'}\n\n"
+                 f"그래서 아래 주문표는 **{base_day} 종가 기준 {next_day} 주문**이며"
+                 + (f", **오늘 주문({today_nd})이 아닙니다.**" if today_nd else ".")
+                 + " 그대로 주문하지 말고, 잠시 후 '주문표 로드'를 다시 눌러 주세요 "
+                   "(야후나 원본 만능시트에 종가가 올라오면 자동으로 오늘 주문표가 나옵니다).")
+    elif dinfo.get("msg"):
+        st.warning(f"{dinfo['msg']}\n\n주문표는 백업 종가를 반영해 계산되었습니다.")
+    for _d, _sig in r.get("open_risk") or []:
+        st.warning(f"⚠️ {_d.date()} 은 백업 종가로 채운 날인데 전일 **{_sig}**가 있어 그날 시가에 "
+                   "홀딩 진입·청산이 체결된 것으로 계산됩니다. 백업에는 시가가 없어 **시가를 종가로 "
+                   "대신** 썼으므로, 체결가·보유수량·예수금이 실제와 다를 수 있습니다. "
+                   "증권사 잔고와 맞는지 확인한 뒤 주문하세요.")
+    if not stale and (date.today() - base_day).days > 5:
         st.warning(f"⚠️ 마지막 확정 종가가 {base_day} 입니다. 데이터가 최신인지 확인하세요.")
     if r.get("first_day"):
         st.info(f"🚩 **운용 첫날** — 시작일({os_start})의 첫 주문입니다. 전액 현금·방어 모드에서 시작하며, "
@@ -906,7 +966,8 @@ def _render_account(acct_key: str, acct: dict, cfg: dict, idx: int):
 
     # ── 주문 ──
     st.divider()
-    st.subheader(f"📑 오늘의 주문  ({next_day})")
+    st.subheader(f"📑 오늘의 주문  ({next_day})" if not stale
+                 else f"📑 주문 ({next_day}) — ⛔ 최신 종가 미확보, 오늘 주문 아님")
     st.markdown(f"<div style='font-size:0.85em;color:#888;margin-bottom:8px'>"
                 f"기준종가({base_day}) = <b>${r['close']:,.2f}</b>&ensp;·&ensp;"
                 f"모드 <b>{r['mode']}</b>&ensp;·&ensp;매수가 / 매도가 <b>{cond}</b></div>",
@@ -1715,7 +1776,7 @@ def render_settings_tab():
                 ok = 0
                 for name, acct in accounts.items():
                     try:
-                        df = _load_ohlc(str(acct.get("ticker", "TQQQ")), str(date.today()))
+                        df, _di = _load_for_orders(str(acct.get("ticker", "TQQQ")))
                         nd = next_trading_date(pd.Timestamp(df.index[-1]).date() + timedelta(days=1))
                         od = compute_account_orders(df, acct, next_day=nd)
                         if od.get("error"):
@@ -1782,7 +1843,7 @@ def render_settings_tab():
                         snm = sheet_map.get(ak, ak)
                         with st.spinner(f"{ak} → '{snm}' 전송 중..."):
                             try:
-                                df = _load_ohlc(str(ad.get("ticker", "TQQQ")), str(date.today()))
+                                df, _di = _load_for_orders(str(ad.get("ticker", "TQQQ")))
                                 nd = next_trading_date(
                                     pd.Timestamp(df.index[-1]).date() + timedelta(days=1))
                                 od = compute_account_orders(df, ad, next_day=nd)
