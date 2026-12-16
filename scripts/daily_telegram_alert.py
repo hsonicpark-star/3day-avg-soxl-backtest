@@ -2393,8 +2393,13 @@ def tq200_next_trading_day(d):
     return d
 
 
-def tq200_fetch_ohlc(ticker: str, adjusted: bool = False) -> pd.DataFrame:
+def tq200_fetch_ohlc(ticker: str, adjusted: bool = False, backup: bool = False,
+                     gs_url: str = "", gc=None) -> pd.DataFrame:
     """TQ200 용 OHLC (Open/Close). 낡았거나 구멍 난 데이터면 raise.
+
+    backup=True (듀얼스나이퍼 TQ): 야후에 최신 확정 종가만 빠졌으면 만능 스위치와 같은
+    백업 경로(common.pricedb.patch_ohlc_tail)로 종가를 보충한다 (보충한 날은 시가 = 종가).
+    보충 내역은 df.attrs["backup_info"]. 백업으로도 못 채우면 아래 검사에서 그대로 raise.
 
     낡은 데이터로 판단하면 신호가 난 날을 '홀딩 유지/관망'으로 잘못 안내한다
     → 매도 신호를 놓치지 않도록 반드시 실패로 처리한다.
@@ -2422,6 +2427,17 @@ def tq200_fetch_ohlc(ticker: str, adjusted: bool = False) -> pd.DataFrame:
     if df.empty:
         raise RuntimeError(f"⛔ {ticker} 가격 데이터가 비어 있습니다")
 
+    _binfo = None
+    if backup and not adjusted:
+        try:
+            from common.pricedb import patch_ohlc_tail
+            df, _binfo = patch_ohlc_tail(df, ticker, gs_url=gs_url, gc=gc)
+            if _binfo.get("msg"):
+                print(f"    📂 {_binfo['msg']}")
+        except Exception as _e:
+            print(f"    ⚠️ {ticker} 백업 종가 보충 실패 (야후 데이터만 사용): {_e}")
+            _binfo = None
+
     _last_d = pd.Timestamp(df.index[-1]).normalize()
     _exp = tq200_expected_last_close()
     if _last_d.date() < _exp:
@@ -2434,6 +2450,8 @@ def tq200_fetch_ohlc(ticker: str, adjusted: bool = False) -> pd.DataFrame:
     if _holes:
         raise RuntimeError(f"⛔ 가격 데이터 중간 누락({ticker}): {', '.join(_holes)} "
                            f"— 신호 왜곡 방지를 위해 발송 차단 (yfinance 이상)")
+    if _binfo is not None:
+        df.attrs["backup_info"] = _binfo
     return df
 
 
@@ -2469,23 +2487,36 @@ def parse_dstq_config(user: dict) -> dict:
         return {}
 
 
-def calc_dstq_order(acct_name: str, acct: dict) -> dict:
-    """듀얼스나이퍼 TQ 계좌 하나의 다음 거래일 주문. {ticker, text, rows, signal, mode} 반환."""
-    from dstq_engine import (account_params, build_order_html, can_tungchigi,
+def calc_dstq_order(acct_name: str, acct: dict, gs_url: str = "", gc=None) -> dict:
+    """듀얼스나이퍼 TQ 계좌 하나의 다음 거래일 주문. {ticker, text, rows, signal, mode} 반환.
+
+    야후에 최신 종가가 빠진 날은 백업 종가로 보충해 계산하고, 메시지 맨 위에 그 사실을 알린다.
+    """
+    from dstq_engine import (account_params, backfill_open_risk, build_order_html, can_tungchigi,
                              compute_account_orders, order_rows)
     ticker = str(acct.get("ticker", "TQQQ")).strip().upper() or "TQQQ"
     start = str(acct.get("os_start", "")).strip()
     if not start or float(acct.get("os_capital", 0) or 0) <= 0:
         raise RuntimeError("시작일·시작 자본 미설정")
-    df = tq200_fetch_ohlc(ticker, adjusted=False)
+    df = tq200_fetch_ohlc(ticker, adjusted=False, backup=True, gs_url=gs_url, gc=gc)
+    binfo = df.attrs.get("backup_info") or {}
     next_day = tq200_next_trading_day(pd.Timestamp(df.index[-1]).date())
     od = compute_account_orders(df, acct, next_day=next_day)
     if od.get("error"):
         raise RuntimeError(od["error"])
     rows = order_rows(od)
+    text = build_order_html(ticker, od, next_day, account_params(acct), acct_name)
+    if binfo.get("patched"):
+        vals = ", ".join(f"{pd.Timestamp(d).strftime('%m/%d')} ${c:,.2f}"
+                         for d, c in binfo.get("closes", {}).items())
+        head = [f"⚠️ <i>야후에 {ticker} 최신 종가가 없어 백업 종가로 계산했습니다 ({vals})</i>"]
+        for _d, _sig in backfill_open_risk(od.get("log"), binfo["patched"]):
+            head.append(f"⚠️ <b>{pd.Timestamp(_d).strftime('%m/%d')} 시가 체결분은 시가를 종가로 대신 계산</b> "
+                        f"(전일 {_sig}) — 보유수량·예수금을 증권사 잔고와 확인하세요")
+        text = "\n".join(head) + "\n\n" + text
     return {"ticker": ticker, "rows": rows, "can_tung": can_tungchigi(rows),
-            "text": build_order_html(ticker, od, next_day, account_params(acct), acct_name),
-            "signal": od["signal"], "mode": od["mode"]}
+            "text": text, "signal": od["signal"], "mode": od["mode"],
+            "backup": bool(binfo.get("patched"))}
 
 
 def main():
@@ -3524,7 +3555,7 @@ def main():
                     # 주문 시트(L4)는 탭 이름을 저장한 계좌만 기록 (예전 단일 계좌 형식은 탭 정보 없음)
                     _dq_sheet = str(_dq_acct.get("gs_sheet", "")).strip()
                     try:
-                        _dq = calc_dstq_order(_dq_name, _dq_acct)
+                        _dq = calc_dstq_order(_dq_name, _dq_acct, gs_url=dq_gs_url, gc=client)
                     except Exception as e:
                         print(f"    ❌ [{_label}] 계산 오류 → {e}")
                         fail_count += 1

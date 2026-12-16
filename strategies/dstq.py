@@ -1078,6 +1078,20 @@ def _render_account(acct_key: str, acct: dict, cfg: dict, idx: int):
     daily = _load_rec("daily", acct_key)
     if daily.empty:
         daily = daily_view(r["log"])
+    # 백업 종가로 채운 날은 누적 기록에 저장하지 않는다(시가 미확정) → 화면에만 임시로 덧붙인다.
+    _tmp_days = []
+    _patched = (r.get("data_info") or {}).get("patched") or []
+    if _patched and not daily.empty and not r["log"].empty:
+        _pset = {str(pd.Timestamp(x).date()) for x in _patched}
+        _have = set(daily["날짜"].astype(str))
+        _tmp = daily_view(r["log"])
+        _tmp = _tmp[_tmp["날짜"].astype(str).isin(_pset - _have)].copy()
+        if not _tmp.empty:
+            _tmp["시가"] = None          # 백업에는 시가가 없다 (엔진은 종가로 대신 계산)
+            _tmp_days = sorted(_tmp["날짜"].astype(str))
+            daily = pd.concat([daily, _tmp], ignore_index=True)
+            daily["날짜"] = daily["날짜"].astype(str)
+            daily = daily.sort_values("날짜").reset_index(drop=True)
     if not daily.empty:
         daily = daily.copy()
         daily["날짜"] = daily["날짜"].astype(str)
@@ -1087,6 +1101,10 @@ def _render_account(acct_key: str, acct: dict, cfg: dict, idx: int):
                    f"총 {len(daily)}일 (매수 {nb}회 / 매도 {ns}회)")
         st.info("ℹ️ 이 기록은 **주문표 로드 시점마다 누적 저장**된 데이터입니다 (B방식). "
                 "파라미터를 변경해도 **과거 기록은 변경되지 않습니다.**")
+        if _tmp_days:
+            st.caption(f"⏳ {', '.join(_tmp_days)} 행은 **임시 표시**입니다 — 야후에 그날 시세가 아직 없어 "
+                       "백업 종가로 계산했고 시가는 비워 두었습니다. 기록에는 아직 저장하지 않았으며, "
+                       "야후에 시세가 올라온 뒤 '주문표 로드'를 누르면 실제 시가와 함께 저장됩니다.")
         show = daily.iloc[::-1].reset_index(drop=True)
         st.dataframe(show, use_container_width=True, hide_index=True,
                      height=min(38 + 35 * len(show), 480))
