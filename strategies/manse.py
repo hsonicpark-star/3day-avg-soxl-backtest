@@ -3060,8 +3060,10 @@ def _render_account(name: str, acct: dict, cfg: dict, idx: int):
 
     # ── 최근 매도 / 일별 상세 ──
     with st.expander("🧾 최근 매도 기록 (20건)", expanded=False):
-        cl = trades[trades["매도일"].notna()].tail(20) if len(trades) else pd.DataFrame()
+        cl = trades[trades["매도일"].notna()] if len(trades) else pd.DataFrame()
         if len(cl):
+            # 최근 매도일이 맨 위 (같은 날은 나중에 산 것부터)
+            cl = cl.sort_values(["매도일", "매수일"], kind="stable").tail(20).iloc[::-1]
             st.dataframe(cl.style.format({
                 "매수가": "${:,.2f}", "매도가": "${:,.2f}", "매수대금": "${:,.0f}",
                 "실현손익": "${:,.0f}", "수익률": "{:+.2%}", "매도목표가": "${:,.2f}"}),
@@ -3069,14 +3071,16 @@ def _render_account(name: str, acct: dict, cfg: dict, idx: int):
         else:
             st.caption("매도 기록이 없습니다.")
 
-    with st.expander("📋 일별 매매 상세표 (60일)", expanded=False):
-        d = df.tail(60).copy()
-        d.index = d.index.date
-        st.dataframe(d, use_container_width=True)
-        st.download_button("⬇️ 전체 일별 로그 CSV",
-                           df.to_csv().encode("utf-8-sig"),
-                           file_name=f"manse_{name}_{p.ticker}_daily.csv",
-                           mime="text/csv", key=f"ms_{sfx}_dl")
+    # 일별 매매 상세표 — 항상 펼쳐 보임 · 최근 날짜가 맨 위
+    st.markdown("#### 📋 일별 매매 상세표")
+    d = df.tail(60).iloc[::-1].copy()
+    d.index = d.index.date
+    st.caption(f"최근 {len(d)}거래일 · 최근 날짜가 맨 위 (전체 기록은 아래 CSV)")
+    st.dataframe(d, use_container_width=True, height=min(38 + 35 * len(d), 480))
+    st.download_button("⬇️ 전체 일별 로그 CSV",
+                       df.to_csv().encode("utf-8-sig"),
+                       file_name=f"manse_{name}_{p.ticker}_daily.csv",
+                       mime="text/csv", key=f"ms_{sfx}_dl")
 
     # ── 전송 ══
     st.markdown("#### 📨 전송")
