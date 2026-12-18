@@ -2042,6 +2042,27 @@ _apply_preset_stats("manse", "SOXL", [x for x in _MANSE_PRESETS if not x.get("ti
 _apply_preset_stats("manse", "TQQQ", [x for x in _MANSE_PRESETS if x.get("ticker") == "TQQQ"])
 
 
+def _daily_style(d: pd.DataFrame):
+    """일별 매매 상세표 표시용 — 빈 칸(None)은 '-' 로, 숫자는 열 성격에 맞게."""
+    _dt = lambda v: pd.Timestamp(v).strftime("%Y-%m-%d")
+    fmt = {}
+    for c in d.columns:
+        if c in ("매수목표", "매도목표"):
+            fmt[c] = "{:+.2%}"
+        elif c == "등락률":
+            fmt[c] = "{:+.2%}"
+        elif c in ("티어", "손절일수", "수량", "보유"):
+            fmt[c] = "{:,.0f}"
+        elif c in ("손절예정", "매도일"):
+            fmt[c] = _dt
+        elif c in ("매수주문가", "종가", "매수체결", "매도목표가", "매도체결"):
+            fmt[c] = "{:,.2f}"
+        elif c in ("1회시드", "매수대금", "실현손익", "당일실현", "평가금", "예수금", "총자산",
+                   "복리금액", "투자금갱신"):
+            fmt[c] = "{:,.2f}"
+    return d.style.format(fmt, na_rep="-")
+
+
 def _match_preset(p: ManseParams) -> str:
     """현재 파라미터가 어떤 프리셋과 일치하는지 → 라벨 (없으면 '')."""
     for pre in _MANSE_PRESETS:
@@ -3064,9 +3085,11 @@ def _render_account(name: str, acct: dict, cfg: dict, idx: int):
         if len(cl):
             # 최근 매도일이 맨 위 (같은 날은 나중에 산 것부터)
             cl = cl.sort_values(["매도일", "매수일"], kind="stable").tail(20).iloc[::-1]
+            _dt = lambda v: pd.Timestamp(v).strftime("%Y-%m-%d")
             st.dataframe(cl.style.format({
                 "매수가": "${:,.2f}", "매도가": "${:,.2f}", "매수대금": "${:,.0f}",
-                "실현손익": "${:,.0f}", "수익률": "{:+.2%}", "매도목표가": "${:,.2f}"}),
+                "실현손익": "${:,.0f}", "수익률": "{:+.2%}", "매도목표가": "${:,.2f}",
+                "매수일": _dt, "매도일": _dt, "손절예정": _dt, "보유일": "{:.0f}"}, na_rep="-"),
                 use_container_width=True, hide_index=True)
         else:
             st.caption("매도 기록이 없습니다.")
@@ -3076,7 +3099,7 @@ def _render_account(name: str, acct: dict, cfg: dict, idx: int):
     d = df.tail(60).iloc[::-1].copy()
     d.index = d.index.date
     st.caption(f"최근 {len(d)}거래일 · 최근 날짜가 맨 위 (전체 기록은 아래 CSV)")
-    st.dataframe(d, use_container_width=True, height=min(38 + 35 * len(d), 480))
+    st.dataframe(_daily_style(d), use_container_width=True, height=min(38 + 35 * len(d), 480))
     st.download_button("⬇️ 전체 일별 로그 CSV",
                        df.to_csv().encode("utf-8-sig"),
                        file_name=f"manse_{name}_{p.ticker}_daily.csv",
