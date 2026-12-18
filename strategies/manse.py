@@ -2060,7 +2060,30 @@ def _daily_style(d: pd.DataFrame):
         elif c in ("1회시드", "매수대금", "실현손익", "당일실현", "평가금", "예수금", "총자산",
                    "복리금액", "투자금갱신"):
             fmt[c] = "{:,.2f}"
-    return d.style.format(fmt, na_rep="-")
+    return _fmt_frame(d, fmt)
+
+
+def _fmt_frame(d: pd.DataFrame, fmt: dict) -> pd.DataFrame:
+    """표시용 문자열 표 — 빈 칸(None·NaN·NaT)은 '-'.
+
+    st.dataframe 은 Styler 의 na_rep 을 무시하고 빈 칸을 'None' 으로 그리므로 직접 문자열로 만든다.
+    """
+    out = pd.DataFrame(index=d.index)
+    for c in d.columns:
+        f = fmt.get(c)
+
+        def _one(v, f=f):
+            try:
+                if v is None or pd.isna(v):
+                    return "-"
+            except (TypeError, ValueError):
+                pass
+            try:
+                return f(v) if callable(f) else (f.format(v) if f else str(v))
+            except Exception:
+                return str(v)
+        out[c] = [_one(v) for v in d[c]]
+    return out
 
 
 def _match_preset(p: ManseParams) -> str:
@@ -3086,10 +3109,11 @@ def _render_account(name: str, acct: dict, cfg: dict, idx: int):
             # 최근 매도일이 맨 위 (같은 날은 나중에 산 것부터)
             cl = cl.sort_values(["매도일", "매수일"], kind="stable").tail(20).iloc[::-1]
             _dt = lambda v: pd.Timestamp(v).strftime("%Y-%m-%d")
-            st.dataframe(cl.style.format({
+            st.dataframe(_fmt_frame(cl, {
                 "매수가": "${:,.2f}", "매도가": "${:,.2f}", "매수대금": "${:,.0f}",
                 "실현손익": "${:,.0f}", "수익률": "{:+.2%}", "매도목표가": "${:,.2f}",
-                "매수일": _dt, "매도일": _dt, "손절예정": _dt, "보유일": "{:.0f}"}, na_rep="-"),
+                "매수일": _dt, "매도일": _dt, "손절예정": _dt, "보유일": "{:.0f}",
+                "티어": "{:.0f}", "수량": "{:,.0f}"}),
                 use_container_width=True, hide_index=True)
         else:
             st.caption("매도 기록이 없습니다.")
