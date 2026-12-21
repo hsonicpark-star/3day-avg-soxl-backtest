@@ -99,6 +99,159 @@ def _save_cfg(cfg: dict):
 
 
 # ──────────────────────────────────────────────
+# 일별 매매 기록 (B방식: 과거 기록 불변, 새 날짜만 누적) + 구글시트
+# ──────────────────────────────────────────────
+_ORDER_MARK = "IBS 주문 기준값"
+
+
+def _fl(v) -> float:
+    """매수 주문가: 센트 내림 (야후 가격의 부동소수 꼬리는 먼저 정리)."""
+    return float(np.floor(round(float(v), 4) * 100 + 1e-6) / 100)
+
+
+def _ce(v) -> float:
+    """매도 주문가: 센트 올림."""
+    return float(np.ceil(round(float(v), 4) * 100 - 1e-6) / 100)
+
+
+def _safe(name: str) -> str:
+    return (name or "기본계좌").replace(" ", "_").replace("/", "_").replace("\\", "_")
+
+
+def _history_path(tk: str, acct_name: str) -> str:
+    # Cloud 는 여러 사용자가 같은 임시 폴더를 쓰므로 아이디로 구분
+    user = f"{_safe(st.session_state.get('username', ''))}_" if (_IS_CLOUD and st.session_state.get("logged_in")) else ""
+    return os.path.join(_CFG_DIR, f"history_{user}{tk}_{_safe(acct_name)}.csv")
+
+
+def _hist_ws_name(acct_name: str) -> str:
+    return f"ibs_{_safe(acct_name)}_매매기록"
+
+
+def _gs_client():
+    from common.config import _get_gspread_client
+    return _get_gspread_client()
+
+
+def _load_history(tk: str, acct_name: str, cfg: dict = None) -> pd.DataFrame:
+    """누적 기록. 로컬 파일이 없으면(Cloud 재시작 등) 구글시트의 매매기록 탭에서 되살린다."""
+    path = _history_path(tk, acct_name)
+    if os.path.exists(path):
+        try:
+            return pd.read_csv(path, encoding="utf-8-sig", dtype=str).fillna("-")
+        except Exception:
+            return pd.DataFrame()
+    gs_url = (cfg or {}).get("gs_url", "")
+    if gs_url:
+        try:
+            vals = _gs_client().open_by_url(gs_url).worksheet(_hist_ws_name(acct_name)).get_all_values()
+            if len(vals) > 1 and "날짜" in vals[0]:
+                df = pd.DataFrame(vals[1:], columns=vals[0])
+                os.makedirs(_CFG_DIR, exist_ok=True)
+                df.to_csv(path, index=False, encoding="utf-8-sig")
+                return df
+        except Exception:
+            pass
+    return pd.DataFrame()
+
+
+def _save_history(log: pd.DataFrame, tk: str, acct_name: str, cfg: dict):
+    """새 날짜만 덧붙인다 (기존 날짜의 줄은 건드리지 않음). 구글시트 URL 이 있으면 매매기록 탭에도 누적."""
+    if log is None or not len(log):
+        return
+    df_new = _daily_table(log)
+    old = _load_history(tk, acct_name, cfg)
+    try:
+        if len(old) and "날짜" in old.columns:
+            add = df_new[~df_new["날짜"].astype(str).isin(set(old["날짜"].astype(str)))]
+            if len(add):
+                os.makedirs(_CFG_DIR, exist_ok=True)
+                pd.concat([old, add.astype(str)], ignore_index=True).to_csv(
+                    _history_path(tk, acct_name), index=False, encoding="utf-8-sig")
+        else:
+            os.makedirs(_CFG_DIR, exist_ok=True)
+            df_new.to_csv(_history_path(tk, acct_name), index=False, encoding="utf-8-sig")
+    except Exception as e:
+        st.warning(f"⚠️ 매매 기록 저장 실패 [{acct_name}]: {e}")
+
+    gs_url = cfg.get("gs_url", "")
+    if not gs_url:
+        return
+    try:
+        import gspread
+        ws_name = _hist_ws_name(acct_name)
+        sh = _gs_client().open_by_url(gs_url)
+        created = False
+        try:
+            ws = sh.worksheet(ws_name)
+            vals = ws.get_all_values()
+            have = set()
+            if len(vals) > 1 and "날짜" in vals[0]:
+                di = vals[0].index("날짜")
+                have = {r[di] for r in vals[1:] if len(r) > di}
+            elif not vals:
+                ws.append_row(df_new.columns.tolist())
+            add = df_new[~df_new["날짜"].astype(str).isin(have)]
+        except gspread.WorksheetNotFound:
+            ws = sh.add_worksheet(title=ws_name, rows=5000, cols=20)
+            ws.append_row(df_new.columns.tolist())
+            add, created = df_new, True
+        if len(add):
+            ws.append_rows([[str(v) for v in r] for r in add.values.tolist()], value_input_option="RAW")
+            st.toast(f"📊 '{ws_name}' " + ("시트 신규 생성 + " if created else "에 ") + f"{len(add)}건 " +
+                     ("동기화" if created else "추가"), icon="✅")
+    except Exception as e:
+        st.warning(f"⚠️ GSheets 동기화 실패 [{acct_name}]: {e}")
+
+
+def _write_orders_to_sheet(gs_url: str, ws_name: str, acct_name: str, tk: str, order_day, pre: dict, P: dict,
+                           pl: dict = None) -> int:
+    """주문 기준값(+ 고가·저가를 넣었으면 최종 LOC 주문)을 워크시트 A1 부터 기록.
+    탭이 없으면 새로 만들고, 이미 있는데 IBS 주문 탭이 아니면 쓰지 않는다 (다른 탭 덮어쓰기 방지)."""
+    import gspread
+    sh = _gs_client().open_by_url(gs_url)
+    try:
+        ws = sh.worksheet(ws_name)
+        a1 = (ws.acell("A1").value or "").strip()
+        if a1 and a1 != _ORDER_MARK:
+            raise ValueError(f"'{ws_name}' 탭에는 이미 다른 내용이 있습니다 — IBS 전용 탭 이름을 지정하세요.")
+    except gspread.WorksheetNotFound:
+        ws = sh.add_worksheet(title=ws_name, rows=40, cols=8)
+    fl, ce = _fl, _ce
+    rows = [[_ORDER_MARK, acct_name],
+            ["업데이트 (KST)", pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y-%m-%d %H:%M:%S")],
+            ["주문일", str(order_day)], ["종목", tk],
+            ["저점 POINT", round(pre["lo_point"], 4)], ["고점 POINT", round(pre["hi_point"], 4)],
+            ["매수 IBS", P["buy_ibs"]], ["매도 IBS", P["sell_ibs"]],
+            ["회당 매수 예산", round(pre["budget"], 2)], ["수수료 (편도)", P["fee"]],
+            ["보유 수량", int(pre["shares"])], ["예수금", round(pre["cash"], 2)],
+            ["매도 비율", round(pre["sell_ratio"], 4)], ["매도 수량", int(pre["sell_qty"])],
+            ["매수가 식", "MAX(저가 + 매수IBS × (고가 − 저가), 저점 POINT)"],
+            ["매도가 식", "MIN(저가 + 매도IBS × (고가 − 저가), 고점 POINT)"],
+            [""],
+            ["구분", "주문", "주문가", "수량", "당일 고가", "당일 저가", "비고"]]
+    n = 0
+    if pl and pl.get("buy_px"):
+        if pl.get("buy_qty"):
+            rows.append(["매수", "LOC", fl(pl["buy_px"]), int(pl["buy_qty"]), pl["high"], pl["low"], "마감 직전 계산"])
+            n += 1
+        if pl.get("sell_qty"):
+            rows.append(["매도", "LOC", ce(pl["sell_px"]), int(pl["sell_qty"]), pl["high"], pl["low"], "마감 직전 계산"])
+            n += 1
+    else:
+        if pre["budget"] > 0:
+            rows.append(["매수", "LOC", fl(pre["lo_point"]), int(pre["budget"] / (pre["lo_point"] * (1 + P["fee"]))),
+                         "", "", "기본 주문 (고가·저가 미입력)"])
+            n += 1
+        if pre["sell_qty"] > 0:
+            rows.append(["매도", "LOC", ce(pre["hi_point"]), int(pre["sell_qty"]), "", "", "기본 주문 (고가·저가 미입력)"])
+            n += 1
+    ws.batch_clear(["A1:G30"])
+    ws.update(range_name="A1", values=rows, value_input_option="RAW")
+    return n
+
+
+# ──────────────────────────────────────────────
 # 데이터
 # ──────────────────────────────────────────────
 def _fetch(ticker: str, **kw) -> pd.DataFrame:
@@ -442,12 +595,12 @@ def _order_rows(pl: dict) -> list:
     rows = []
     if pl.get("buy_qty"):
         src = "저점 POINT" if pl["buy_px"] > pl["buy_ibs_px"] + 1e-9 else "IBS 가격"
-        rows.append({"구분": "🔴 매수", "주문": "LOC", "주문가": f"${np.floor(pl['buy_px'] * 100 + 1e-6) / 100:,.2f}",
+        rows.append({"구분": "🔴 매수", "주문": "LOC", "주문가": f"${_fl(pl['buy_px']):,.2f}",
                      "수량": f"{pl['buy_qty']:,}주", "금액": f"${pl['buy_qty'] * pl['buy_px']:,.0f}",
                      "비고": f"{src} 적용 · IBS 가격 ${pl['buy_ibs_px']:,.2f} / 저점 ${pl['lo_point']:,.2f}"})
     if pl.get("sell_qty"):
         src = "고점 POINT" if pl["sell_px"] < pl["sell_ibs_px"] - 1e-9 else "IBS 가격"
-        rows.append({"구분": "🔵 매도", "주문": "LOC", "주문가": f"${np.ceil(pl['sell_px'] * 100 - 1e-6) / 100:,.2f}",
+        rows.append({"구분": "🔵 매도", "주문": "LOC", "주문가": f"${_ce(pl['sell_px']):,.2f}",
                      "수량": f"{pl['sell_qty']:,}주", "금액": f"${pl['sell_qty'] * pl['sell_px']:,.0f}",
                      "비고": f"{src} 적용 · IBS 가격 ${pl['sell_ibs_px']:,.2f} / 고점 ${pl['hi_point']:,.2f} · "
                              f"보유의 {pl['sell_ratio'] * 100:.0f}%"})
@@ -584,7 +737,12 @@ def _render_account(acct_name: str, acct: dict, cfg: dict, p: dict, idx: int):
                 st.warning(f"'{nm}' 계좌가 이미 존재합니다.")
             else:
                 cfg["accounts"] = {(nm if k == acct_name else k): v for k, v in accounts.items()}
+                if nm != acct_name and acct_name in (cfg.get("gs_sheets") or {}):
+                    cfg["gs_sheets"][nm] = cfg["gs_sheets"].pop(acct_name)
                 _save_cfg(cfg)
+                old_hp, new_hp = _history_path(tk, acct_name), _history_path(tk, nm)
+                if nm != acct_name and os.path.exists(old_hp) and not os.path.exists(new_hp):
+                    os.rename(old_hp, new_hp)
                 st.session_state.pop(f"ibs_{sfx}_renaming", None)
                 st.session_state.pop(f"ibs_{sfx}_result", None)
                 st.rerun()
@@ -592,11 +750,14 @@ def _render_account(acct_name: str, acct: dict, cfg: dict, p: dict, idx: int):
             st.session_state[f"ibs_{sfx}_renaming"] = False
             st.rerun()
     if st.session_state.get(f"ibs_{sfx}_del_confirm"):
-        st.warning(f"⚠️ **{acct_name}** 계좌를 삭제하시겠습니까? 저장된 설정과 자본 조정 이력이 모두 삭제됩니다.")
+        st.warning(f"⚠️ **{acct_name}** 계좌를 삭제하시겠습니까? 저장된 설정 및 매매 히스토리가 모두 삭제됩니다.")
         d1, d2, _ = st.columns([1, 1, 4])
         if d1.button("✅ 삭제", key=f"ibs_{sfx}_del_ok", type="primary"):
             cfg.get("accounts", {}).pop(acct_name, None)
+            (cfg.get("gs_sheets") or {}).pop(acct_name, None)
             _save_cfg(cfg)
+            if os.path.exists(_history_path(tk, acct_name)):
+                os.remove(_history_path(tk, acct_name))
             st.session_state.pop(f"ibs_{sfx}_del_confirm", None)
             st.session_state.pop(f"ibs_{sfx}_result", None)
             st.rerun()
@@ -692,6 +853,7 @@ def _render_account(acct_name: str, acct: dict, cfg: dict, p: dict, idx: int):
                 elif state.get("pending_flow"):
                     state = dict(state, cash=state["cash"] + state["pending_flow"],
                                  cyc=max(state["cyc"] + state["pending_flow"], 0.0))
+                _save_history(r["log"], tk, acct_name, cfg)
                 st.session_state[ss_key] = dict(log=r["log"], trades=r["trades"], state=state, P=P, ticker=tk,
                                                 order_day=order_day, os_capital=float(os_capital), os_start=os_start,
                                                 prev_ibs=float(E.ibs_of(df["High"].values[-1:], df["Low"].values[-1:],
@@ -792,10 +954,10 @@ def _render_account(acct_name: str, acct: dict, cfg: dict, p: dict, idx: int):
         rows = []
         if pre["budget"] > 0:
             q = int(pre["budget"] / (pre["lo_point"] * (1 + P["fee"])))
-            rows.append({"구분": "🔴 매수", "주문": "LOC", "주문가": f"${np.floor(pre['lo_point'] * 100 + 1e-6) / 100:,.2f}",
+            rows.append({"구분": "🔴 매수", "주문": "LOC", "주문가": f"${_fl(pre['lo_point']):,.2f}",
                          "수량": f"{q:,}주", "비고": "종가 ≤ 저점 POINT 면 체결 (IBS 가격이 더 높으면 마감 직전에 올려서 정정)"})
         if pre["sell_qty"] > 0:
-            rows.append({"구분": "🔵 매도", "주문": "LOC", "주문가": f"${np.ceil(pre['hi_point'] * 100 - 1e-6) / 100:,.2f}",
+            rows.append({"구분": "🔵 매도", "주문": "LOC", "주문가": f"${_ce(pre['hi_point']):,.2f}",
                          "수량": f"{pre['sell_qty']:,}주", "비고": "종가 ≥ 고점 POINT 면 체결 (IBS 가격이 더 낮으면 마감 직전에 내려서 정정)"})
         if rows:
             st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True, height=38 + 35 * len(rows))
@@ -818,7 +980,19 @@ def _render_account(acct_name: str, acct: dict, cfg: dict, p: dict, idx: int):
                              "매도 수량": f"{x['sell_qty']:,}주" if x["sell_qty"] else "-"})
         st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True, height=38 + 35 * len(rows))
 
-    tg1, _ = st.columns([1, 4])
+    st.session_state[f"ibs_{sfx}_plan"] = (pre, pl_final)
+    tg1, tg2, _ = st.columns([1, 1, 3])
+    if tg2.button("📊 주문 시트 전송", key=f"ibs_{sfx}_gs", use_container_width=True,
+                  help="개인 설정 탭에서 지정한 구글시트 탭에 주문 기준값(고가·저가를 넣었으면 최종 LOC 주문 포함)을 기록합니다."):
+        ws_nm = (cfg.get("gs_sheets") or {}).get(acct_name, "").strip()
+        if not cfg.get("gs_url") or not ws_nm:
+            st.warning("개인 설정 탭에서 스프레드시트 URL 과 이 계좌의 워크시트 이름을 먼저 저장하세요.")
+        else:
+            try:
+                n = _write_orders_to_sheet(cfg["gs_url"], ws_nm, acct_name, tk, order_day, pre, P, pl_final)
+                st.success(f"✅ '{ws_nm}' 탭에 기준값 + 주문 {n}건 전송 완료")
+            except Exception as e:
+                st.error(f"❌ 전송 실패: {e}")
     if tg1.button("📨 텔레그램 발송", key=f"ibs_{sfx}_tg", use_container_width=True):
         if not cfg.get("tg_chat_id") or not cfg.get("tg_token"):
             st.warning("개인 설정 탭에서 텔레그램 Chat ID · Bot Token 을 먼저 저장하세요.")
@@ -923,13 +1097,21 @@ def _render_account(acct_name: str, acct: dict, cfg: dict, p: dict, idx: int):
     # ── 일별 매매 상세표 ──
     st.divider()
     st.subheader("📋 일별 매매 상세표")
-    if len(log):
-        nb, ns = int((log["매수수량"] > 0).sum()), int((log["매도수량"] > 0).sum())
-        st.markdown(f"기록 {pd.Timestamp(log['날짜'].iloc[0]).strftime('%Y-%m-%d')} ~ "
-                    f"{pd.Timestamp(log['날짜'].iloc[-1]).strftime('%Y-%m-%d')} | "
+    full = _load_history(tk, acct_name, cfg)
+    if len(full) and "매매" in full.columns:
+        act = full["매매"].astype(str)
+        nb, ns = int(act.str.contains("BUY").sum()), int(act.str.contains("SELL").sum())
+        st.markdown(f"기록 {full['날짜'].iloc[0]} ~ {full['날짜'].iloc[-1]} | "
                     f"총 **{nb + ns}건** (매수 {nb}회 · 매도 {ns}회)")
-        st.info("📌 이 기록은 시작일부터 규칙대로 매매했다고 본 모델 값입니다 (주문표를 불러올 때마다 다시 계산).")
-        full = _daily_table(log)
+        st.info("📌 이 기록은 실제 주문표 로드 시점에 누적 저장된 데이터입니다 (과거 줄은 바뀌지 않고 새 날짜만 추가)."
+                + (f" 구글시트 `{_hist_ws_name(acct_name)}` 탭에도 함께 쌓입니다." if cfg.get("gs_url") else ""))
+        if len(log):
+            model = _daily_table(log).set_index("날짜")["총자산($)"]
+            saved = full.set_index("날짜")["총자산($)"].astype(str)
+            common = [d for d in saved.index if d in model.index]
+            if common and saved[common[-1]] != model[common[-1]]:
+                st.warning("⚠️ 저장된 기록과 현재 모델 값이 다릅니다 (파라미터·시작일·과거 자본 조정을 바꾼 경우). "
+                           "기록은 그대로 두고 새 날짜만 덧붙입니다 — 위 요약 카드는 현재 모델 기준입니다.")
         show = full.iloc[::-1].reset_index(drop=True)
 
         def _style_row(row):
@@ -964,7 +1146,7 @@ def _render_account(acct_name: str, acct: dict, cfg: dict, p: dict, idx: int):
                             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                             key=f"ibs_{sfx}_dl_xlsx", use_container_width=True)
     else:
-        st.info("아직 매매 기록이 없습니다. 시작일 이후 종가가 쌓이면 기록이 표시됩니다.")
+        st.info("아직 저장된 매매 기록이 없습니다. '주문표 로드' 버튼을 클릭하면 기록이 시작됩니다.")
 
 
 def render_ordersheet_tab(params):
@@ -1584,9 +1766,87 @@ def render_settings_tab():
         st.caption("ℹ️ IBS 매매는 마감 직전에 주문가가 정해지므로 낮 12시 자동 발송 대상이 아닙니다.")
 
     st.write("")
+    accounts = cfg.get("accounts", {}) if isinstance(cfg.get("accounts"), dict) else {}
+    with st.container(border=True):
+        g1, g2 = st.columns([3, 1])
+        with g1:
+            st.markdown("#### 🗂️ 구글 스프레드시트 연동")
+            st.caption("IBS 매매 주문 기준값을 구글 스프레드시트로 전송하고, 일별 매매 기록을 누적합니다.")
+        with g2:
+            with st.popover("❓ 구글 스프레드시트 설정 방법", use_container_width=True):
+                email = ""
+                try:
+                    email = _gs_client().auth.service_account_email
+                except Exception:
+                    pass
+                st.markdown(
+                    "**1. 스프레드시트 준비** — 새 스프레드시트를 만들거나 기존 것을 엽니다.\n\n"
+                    "**2. 서비스 계정 공유** — 우측 상단 **공유** → 아래 이메일을 **편집자**로 추가합니다.\n\n"
+                    + (f"`{email}`\n\n" if email else "(서비스 계정 이메일을 읽지 못했습니다 — 다른 전략의 설정 탭 도움말을 참고하세요)\n\n")
+                    + "**3. URL 붙여넣기** — 주소창의 URL 을 아래에 넣고 **시트 연결 테스트** → **저장하기**.\n\n"
+                    "**기록되는 탭**\n"
+                    "- 계좌별 주문 탭 (아래에서 이름 지정): A1 부터 기준값(저점·고점 POINT · 회당 예산 · 매도 수량)과 LOC 주문. "
+                    "탭이 없으면 새로 만들고, 다른 내용이 있는 탭에는 쓰지 않습니다.\n"
+                    "- `ibs_{계좌명}_매매기록`: 주문표를 불러올 때마다 새 날짜의 일별 기록이 추가됩니다.")
+        gs_url = st.text_input("스프레드시트 URL", value=cfg.get("gs_url", ""),
+                               placeholder="https://docs.google.com/spreadsheets/d/...", key="ibs_gs_url")
+        st.caption("* 스프레드시트에 서비스 계정 이메일을 편집자로 공유해주세요. (우측 상단 도움말 참고)")
+        st.markdown("##### 📋 계좌별 워크시트 매핑")
+        gs_sheets = dict(cfg.get("gs_sheets") or {})
+        sheet_in = {}
+        if not accounts:
+            st.info("등록된 계좌가 없습니다. 주문표 탭에서 먼저 계좌를 추가하세요.")
+        else:
+            st.caption("각 계좌의 주문 기준값을 전송할 워크시트(탭) 이름을 지정합니다. 없으면 자동 생성됩니다.")
+            for an in accounts:
+                sheet_in[an] = st.text_input(f"📊 {an}", value=gs_sheets.get(an, f"IBS_{an}"),
+                                             placeholder=f"예: IBS_{an}", key=f"ibs_gs_sheet_{an}")
+        k1, k2, k3 = st.columns(3)
+        if k1.button("🔗 시트 연결 테스트", use_container_width=True, key="ibs_gs_test"):
+            if not gs_url:
+                st.warning("스프레드시트 URL을 먼저 입력해주세요.")
+            else:
+                try:
+                    st.success(f"✅ 연결 성공! 스프레드시트: **{_gs_client().open_by_url(gs_url).title}**")
+                except Exception as e:
+                    st.error(f"❌ 연결 실패: {e}")
+        if k2.button("📊 주문 시트 전송", use_container_width=True, key="ibs_gs_send", type="primary"):
+            if not gs_url:
+                st.warning("스프레드시트 URL을 먼저 입력해주세요.")
+            elif not sheet_in:
+                st.warning("⚠️ 등록된 계좌가 없습니다.")
+            else:
+                sent = skipped = 0
+                with st.spinner("계좌별 주문 기준값 전송 중..."):
+                    for i, an in enumerate(accounts):
+                        ws_nm = sheet_in.get(an, "").strip()
+                        res_i, plan_i = st.session_state.get(f"ibs_a{i}_result"), st.session_state.get(f"ibs_a{i}_plan")
+                        if not ws_nm or res_i is None or plan_i is None:
+                            skipped += 1
+                            continue
+                        try:
+                            n = _write_orders_to_sheet(gs_url, ws_nm, an, res_i["ticker"], res_i["order_day"],
+                                                       plan_i[0], res_i["P"], plan_i[1])
+                            st.success(f"✅ [{an}] → '{ws_nm}' 탭에 기준값 + 주문 {n}건 전송 완료")
+                            sent += 1
+                        except Exception as e:
+                            st.error(f"❌ [{an}] 전송 실패: {e}")
+                if sent == 0 and skipped:
+                    st.warning("⚠️ 주문표 탭에서 계좌별 '주문표 로드'를 먼저 실행해주세요.")
+                elif skipped:
+                    st.caption(f"ℹ️ 주문표가 없거나 시트명이 비어 있어 {skipped}개 계좌는 건너뜀")
+        if k3.button("💾 저장하기 ", use_container_width=True, key="ibs_gs_save", type="primary"):
+            if not gs_url:
+                st.warning("스프레드시트 URL을 입력해주세요.")
+            else:
+                cfg["gs_url"] = gs_url.strip()
+                cfg["gs_sheets"] = {an: v.strip() for an, v in sheet_in.items() if v.strip()}
+                _save_cfg(cfg)
+                st.success(f"✅ URL / 시트 매핑 {len(cfg['gs_sheets'])}건 저장 완료!")
+
+    st.write("")
     with st.container(border=True):
         st.markdown("#### 🗂️ 등록 계좌")
-        accounts = cfg.get("accounts", {}) if isinstance(cfg.get("accounts"), dict) else {}
         if accounts:
             rows = []
             for nm, a in accounts.items():

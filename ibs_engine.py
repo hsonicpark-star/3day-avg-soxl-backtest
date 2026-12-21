@@ -306,7 +306,8 @@ def plan_today(state: dict, params: dict, high: float = None, low: float = None,
     budget = min(cyc / p.split, remain)
     out = dict(lo_point=state["lo_point"], hi_point=state["hi_point"], budget=budget, sell_ratio=ratio, progress=prog,
                sell_qty=(min(sh, max(int(sh * ratio + 1e-9), 1)) if sh > 0 else 0), shares=sh, cash=ca, cyc=cyc,
-               buy_ibs_px=None, sell_ibs_px=None, buy_px=None, sell_px=None, buy_qty=None)
+               buy_ibs_px=None, sell_ibs_px=None, buy_px=None, sell_px=None, buy_qty=None,
+               high=high, low=low)
     if high is not None and low is not None and high >= low > 0:
         rng = high - low
         out["buy_ibs_px"] = low + p.buy_ibs * rng
