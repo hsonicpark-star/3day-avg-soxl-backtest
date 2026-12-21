@@ -38,7 +38,11 @@ _CFG_DIR = os.path.join(os.path.expanduser("~"), ".ibs")
 _CFG_PATH = os.path.join(_CFG_DIR, "config.json")
 _CFG_COL = "ibs_config"
 _TICKERS = ["SOXL", "TQQQ"]
-_PKEYS = ("lo_n", "hi_n", "split", "min_sell", "buy_ibs", "sell_ibs", "renew", "fee")
+_BKEYS = ("lo_n", "hi_n", "split", "min_sell", "buy_ibs", "sell_ibs", "renew", "fee")
+_XKEYS = E.EXT_KEYS            # 확장 규칙: tier_k · tier_w1 · tier_g · depth · cap · vsplit
+_PKEYS = _BKEYS + _XKEYS
+_PCT = ("min_sell", "buy_ibs", "sell_ibs", "fee", "tier_w1", "cap")      # 화면에서 % 로 입력하는 값
+_INT = ("lo_n", "hi_n", "split", "renew", "tier_k")
 _GREEN, _RED, _BLUE = "#2E7D32", "#C62828", "#1565C0"
 
 # 프리셋 (비율은 0~1, 수수료는 편도 비율)
@@ -55,7 +59,22 @@ _PRESETS = [
     {"label": "📜 원본값", "lo_n": 2, "hi_n": 5, "split": 5, "min_sell": 0.5, "buy_ibs": 0.15, "sell_ibs": 0.80,
      "renew": 10, "fee": 0.00023,
      "help": "원본 성과표의 값 (저점 2일 · 고점 5일)\nSOXL CAGR 40.7% | MDD -37.6% | Calmar 1.08"},
+    {"label": "🧱 버팀형", "lo_n": 3, "hi_n": 2, "split": 5, "min_sell": 0.30, "buy_ibs": 0.30, "sell_ibs": 0.80,
+     "renew": 5, "fee": 0.00023, "tier_k": 7, "tier_w1": 0.11, "tier_g": 1.4, "depth": 0.6, "cap": 0.9, "vsplit": 2.0,
+     "help": "SOXL 전용 · 7회차(11%에서 회마다 1.4배) · 깊이 가중 · 위험 달 매수 절반\n"
+             "손잡이를 흔들어도 성과가 덜 변하는 쪽\nSOXL CAGR 32.3% | MDD -23.4% | Calmar 1.38"},
+    {"label": "⛰️ 꼭대기형", "lo_n": 3, "hi_n": 2, "split": 5, "min_sell": 0.55, "buy_ibs": 0.30, "sell_ibs": 0.90,
+     "renew": 10, "fee": 0.00023, "tier_k": 6, "tier_w1": 0.12, "tier_g": 1.4, "depth": 0.6, "cap": 1.0, "vsplit": 2.0,
+     "help": "SOXL 전용 · 6회차(12%에서 회마다 1.4배) · 깊이 가중 · 위험 달 매수 절반\n"
+             "과거 구간에 가장 잘 맞춘 값 (손잡이에 민감)\nSOXL CAGR 37.5% | MDD -19.3% | Calmar 1.94"},
 ]
+for _pr in _PRESETS:
+    for _k in _XKEYS:
+        _pr.setdefault(_k, DEFAULTS[_k])
+
+
+def _to_ui(k, v):
+    return int(v) if k in _INT else (float(v) * 100 if k in _PCT else float(v))
 
 
 # ──────────────────────────────────────────────
@@ -276,6 +295,10 @@ def _fast(df: pd.DataFrame, P: dict, capital: float, start, end=None):
     i0 = int(d.index.searchsorted(pd.Timestamp(start)))
     if len(d) - i0 < 30:
         return np.nan, np.nan, np.nan
+    if E.is_ext(P):
+        lg = run_backtest(d, P, capital, start=str(pd.Timestamp(start).date()))["log"]
+        c, m, k = E.metrics(lg["총자산"].to_numpy(float), pd.DatetimeIndex(lg["날짜"]), capital)
+        return c * 100, m * 100, k
     eq = E.run_hl(d["High"].to_numpy(float), d["Low"].to_numpy(float), d["Close"].to_numpy(float),
                   E._hlp(P), capital, i0)
     c, m, k = E.metrics(eq, d.index[i0:], capital)
@@ -300,8 +323,17 @@ def _pn(v) -> str:
 
 
 def _pdesc(p: dict) -> str:
-    return (f"저점 {int(p['lo_n'])}일 · 고점 {int(p['hi_n'])}일 · {int(p['split'])}분할 · 최소매도율 {p['min_sell'] * 100:g}% · "
-            f"매수 IBS {p['buy_ibs'] * 100:g}% · 매도 IBS {p['sell_ibs'] * 100:g}%")
+    x = {k: p.get(k, DEFAULTS[k]) for k in _XKEYS}
+    size = (f"{int(x['tier_k'])}회차({x['tier_w1'] * 100:g}%×{x['tier_g']:g}배)" if int(x["tier_k"]) else f"{int(p['split'])}분할")
+    ext = ""
+    if x["depth"]:
+        ext += f" · 깊이 가중 {x['depth']:g}"
+    if x["cap"] < 1:
+        ext += f" · 원가 한도 {x['cap'] * 100:g}%"
+    if x["vsplit"] != 1:
+        ext += f" · 위험 달 매수 ÷{x['vsplit']:g}"
+    return (f"저점 {int(p['lo_n'])}일 · 고점 {int(p['hi_n'])}일 · {size} · 최소매도율 {p['min_sell'] * 100:g}% · "
+            f"매수 IBS {p['buy_ibs'] * 100:g}% · 매도 IBS {p['sell_ibs'] * 100:g}%{ext}")
 
 
 def _match_preset(p: dict):
@@ -320,6 +352,8 @@ def render_sidebar() -> dict:
                  ("ibs_sell_ibs", 80.0), ("ibs_renew", 10), ("ibs_fee", 0.023), ("ibs_start", date(2010, 4, 1)),
                  ("ibs_end", date.today()), ("ibs_capital", 10000)):
         ss.setdefault(k, v)
+    for k in _XKEYS:
+        ss.setdefault(f"ibs_{k}", _to_ui(k, DEFAULTS[k]))
 
     st.markdown("### 📌 종목")
     ticker = st.selectbox("종목", _TICKERS, key="ibs_ticker", label_visibility="collapsed")
@@ -345,7 +379,32 @@ def render_sidebar() -> dict:
     start = d1.date_input("투자시작일", key="ibs_start", min_value=date(2010, 3, 18))
     end = d2.date_input("투자종료일", key="ibs_end")
 
-    return dict(bt_ticker=ticker, bt_start_date=start, bt_end_date=end, bt_initial_capital=float(capital),
+    def _apply(i):
+        for k in _BKEYS + _XKEYS:
+            ss[f"ibs_{k}"] = _to_ui(k, _PRESETS[i][k])
+
+    st.markdown("### 🧩 확장 규칙")
+    with st.expander("회차 · 깊이 · 위험 달", expanded=bool(ss["ibs_tier_k"] or ss["ibs_depth"] or ss["ibs_vsplit"] != 1.0)):
+        st.caption("프리셋 값 채우기")
+        st.button("🧱 버팀형", on_click=_apply, args=(4,), use_container_width=True, key="ibs_sb_p4", help=_PRESETS[4]["help"])
+        st.button("⛰️ 꼭대기형", on_click=_apply, args=(5,), use_container_width=True, key="ibs_sb_p5", help=_PRESETS[5]["help"])
+        st.button("🎯 기준선 (확장 끔)", on_click=_apply, args=(0,), use_container_width=True, key="ibs_sb_p0")
+        c1, c2, c3 = st.columns(3)
+        c1.number_input("최대 회차", 0, 12, key="ibs_tier_k",
+                        help="0 = 끔(투자금 ÷ 분할수). 켜면 회차 n 의 매수금 = 투자금 × 1차 비중 × 배수^(n−1), "
+                             "매도가 체결되면 다음 거래일부터 1차로 되돌아갑니다.")
+        c2.number_input("1차 비중\n(%)", 1.0, 100.0, step=1.0, key="ibs_tier_w1")
+        c3.number_input("회차 배수", 0.5, 3.0, step=0.1, key="ibs_tier_g")
+        c1, c2, c3 = st.columns(3)
+        c1.number_input("깊이 가중", 0.0, 1.0, step=0.1, key="ibs_depth",
+                        help="0 = 끔. 종가가 매수 IBS 가격보다 깊이 내려갈수록 더 삽니다 (4칸: ×(1−0.75d) ~ ×(1+0.75d)). "
+                             "실제 주문은 같은 날 LOC 매수 최대 4줄.")
+        c2.number_input("원가 한도\n(%)", 10.0, 100.0, step=5.0, key="ibs_cap", help="총 매수 원가 ÷ 투자금의 상한 (100 = 끔)")
+        c3.number_input("위험 달\n매수 ÷", 1.0, 5.0, step=0.5, key="ibs_vsplit",
+                        help="1 = 끔. 변동성 레짐(월말 SOXX 변동성)이 '위험'인 달에는 매수금을 이 값으로 나눕니다.")
+    xv = {k: (int(ss[f"ibs_{k}"]) if k in _INT else (ss[f"ibs_{k}"] / 100 if k in _PCT else float(ss[f"ibs_{k}"]))) for k in _XKEYS}
+
+    return dict(xv, bt_ticker=ticker, bt_start_date=start, bt_end_date=end, bt_initial_capital=float(capital),
                 ticker=ticker, start_date=start, end_date=end, initial_capital=float(capital),
                 lo_n=int(lo_n), hi_n=int(hi_n), split=int(split), min_sell=min_sell / 100, buy_ibs=buy_ibs / 100,
                 sell_ibs=sell_ibs / 100, renew=int(renew), fee=fee / 100)
@@ -550,6 +609,27 @@ def _adj_pairs(acct: dict):
     return out
 
 
+def _size_txt(ap: dict) -> str:
+    if int(ap.get("tier_k", 0) or 0):
+        return f"{int(ap['tier_k'])}회차 · 투자금 × {ap['tier_w1'] * 100:g}% × {ap['tier_g']:g}배씩"
+    return f"투자금 ÷ {int(ap['split'])}"
+
+
+def _ext_txt(ap: dict) -> str:
+    out = []
+    if int(ap.get("tier_k", 0) or 0):
+        w = [ap["tier_w1"] * ap["tier_g"] ** i * 100 for i in range(int(ap["tier_k"]))]
+        out.append("회차별 매수금(투자금 대비) " + " · ".join(f"{v:.0f}%" for v in w) + " — 매도가 체결되면 다음 거래일부터 1차")
+    if ap.get("depth"):
+        d = ap["depth"]
+        out.append(f"깊이 가중 {d:g} (매수금 ×{1 - .75 * d:.2f} → ×{1 + .75 * d:.2f}, LOC 최대 4줄)")
+    if ap.get("cap", 1) < 1:
+        out.append(f"총 매수 원가 한도 = 투자금의 {ap['cap'] * 100:g}%")
+    if ap.get("vsplit", 1) != 1:
+        out.append(f"변동성 위험 달에는 매수금 ÷ {ap['vsplit']:g}")
+    return " / ".join(out)
+
+
 def _order_rows(pl: dict) -> list:
     rows = []
     if pl.get("buy_qty"):
@@ -557,6 +637,9 @@ def _order_rows(pl: dict) -> list:
         rows.append({"구분": "🔴 매수", "주문": "LOC", "주문가": f"${_fl(pl['buy_px']):,.2f}",
                      "수량": f"{pl['buy_qty']:,}주", "금액": f"${pl['buy_qty'] * pl['buy_px']:,.0f}",
                      "비고": f"{src} 적용 · IBS 가격 ${pl['buy_ibs_px']:,.2f} / 저점 ${pl['lo_point']:,.2f}"})
+        for j, (px, q) in enumerate((pl.get("ladder") or [])[1:], 1):
+            rows.append({"구분": "🔴 매수 (깊이)", "주문": "LOC", "주문가": f"${_fl(px):,.2f}",
+                         "수량": f"{q:,}주", "금액": f"${q * px:,.0f}", "비고": "더 깊이 내리면 추가 체결"})
     if pl.get("sell_qty"):
         src = "고점 POINT" if pl["sell_px"] < pl["sell_ibs_px"] - 1e-9 else "IBS 가격"
         rows.append({"구분": "🔵 매도", "주문": "LOC", "주문가": f"${_ce(pl['sell_px']):,.2f}",
@@ -616,7 +699,7 @@ def _render_account(acct_name: str, acct: dict, cfg: dict, p: dict, idx: int):
             <tr style="border-bottom:1px solid #f0f0f0;">
                 <td style="padding:8px 10px; font-weight:600; white-space:nowrap; color:{_RED};">🔴 매수</td>
                 <td {td}>저점 {int(ap['lo_n'])}일</td><td {td}>{ap['buy_ibs'] * 100:g}%</td>
-                <td {td}>투자금 ÷ {int(ap['split'])}</td>
+                <td {td}>{_size_txt(ap)}</td>
                 <td {td} rowspan="2">{tk}</td><td {td} rowspan="2">{int(ap['renew'])}일</td>
                 <td {td} rowspan="2">{ap['fee'] * 100:.3f}%</td>
             </tr>
@@ -626,6 +709,8 @@ def _render_account(acct_name: str, acct: dict, cfg: dict, p: dict, idx: int):
                 <td {td}>보유 × ({ap['min_sell'] * 100:g}% ~ 100%)</td>
             </tr>
             </table>""", unsafe_allow_html=True)
+        if E.is_ext(ap):
+            st.caption("🧩 확장 규칙 — " + _ext_txt(ap))
 
         with st.expander("✏️ 파라미터 수정"):
             st.caption("💡 추천 프리셋")
@@ -633,12 +718,10 @@ def _render_account(acct_name: str, acct: dict, cfg: dict, p: dict, idx: int):
             for i, pr in enumerate(_PRESETS):
                 if pcols[i].button(pr["label"], key=f"ibs_{sfx}_preset_{i}", help=pr["help"], use_container_width=True):
                     for k in _PKEYS:
-                        sc = 100 if k in ("min_sell", "buy_ibs", "sell_ibs", "fee") else 1
-                        st.session_state[f"ibs_{sfx}_e_{k}"] = (float(pr[k]) * sc if sc == 100 else int(pr[k]))
+                        st.session_state[f"ibs_{sfx}_e_{k}"] = _to_ui(k, pr[k])
                     st.rerun()
             for k in _PKEYS:
-                sc = 100 if k in ("min_sell", "buy_ibs", "sell_ibs", "fee") else 1
-                st.session_state.setdefault(f"ibs_{sfx}_e_{k}", float(ap[k]) * sc if sc == 100 else int(ap[k]))
+                st.session_state.setdefault(f"ibs_{sfx}_e_{k}", _to_ui(k, ap[k]))
             st.markdown("**매수**")
             e1, e2, e3 = st.columns(3)
             e_lo = e1.number_input("저점 (일)", 1, 20, key=f"ibs_{sfx}_e_lo_n")
@@ -653,11 +736,23 @@ def _render_account(acct_name: str, acct: dict, cfg: dict, p: dict, idx: int):
             e7, e8, _ = st.columns(3)
             e_rn = e7.number_input("갱신주기 (일)", 1, 250, key=f"ibs_{sfx}_e_renew")
             e_fe = e8.number_input("수수료 (%)", 0.0, 1.0, step=0.001, format="%.3f", key=f"ibs_{sfx}_e_fee")
+            st.markdown("**확장 규칙** (회차 · 깊이 · 위험 달)")
+            x1, x2, x3 = st.columns(3)
+            e_tk = x1.number_input("최대 회차 (0 = 끔)", 0, 12, key=f"ibs_{sfx}_e_tier_k",
+                                   help="켜면 분할수 대신 회차 비중으로 삽니다. 매도가 체결되면 다음 거래일부터 1차.")
+            e_tw = x2.number_input("1차 비중 (%)", 1.0, 100.0, step=1.0, key=f"ibs_{sfx}_e_tier_w1")
+            e_tg = x3.number_input("회차 배수", 0.5, 3.0, step=0.1, key=f"ibs_{sfx}_e_tier_g")
+            x4, x5, x6 = st.columns(3)
+            e_dp = x4.number_input("깊이 가중 (0 = 끔)", 0.0, 1.0, step=0.1, key=f"ibs_{sfx}_e_depth")
+            e_cp = x5.number_input("원가 한도 (%)", 10.0, 100.0, step=5.0, key=f"ibs_{sfx}_e_cap")
+            e_vs = x6.number_input("위험 달 매수 ÷ (1 = 끔)", 1.0, 5.0, step=0.5, key=f"ibs_{sfx}_e_vsplit")
             st.warning("⚠️ 매매 중인 계좌의 파라미터를 바꾸면 시작일부터 다시 계산되어 모델 보유 내역이 실계좌와 달라집니다. "
                        "새 계좌이거나 보유가 없을 때만 바꾸세요.")
             if st.button("💾 파라미터 저장", type="primary", key=f"ibs_{sfx}_save_params"):
                 acct["params"] = dict(lo_n=int(e_lo), hi_n=int(e_hi), split=int(e_sp), min_sell=e_ms / 100,
-                                      buy_ibs=e_bi / 100, sell_ibs=e_si / 100, renew=int(e_rn), fee=e_fe / 100)
+                                      buy_ibs=e_bi / 100, sell_ibs=e_si / 100, renew=int(e_rn), fee=e_fe / 100,
+                                      tier_k=int(e_tk), tier_w1=e_tw / 100, tier_g=float(e_tg), depth=float(e_dp),
+                                      cap=e_cp / 100, vsplit=float(e_vs))
                 cfg["accounts"][acct_name] = acct
                 _save_cfg(cfg)
                 st.session_state.pop(f"ibs_{sfx}_result", None)
@@ -832,8 +927,11 @@ def _render_account(acct_name: str, acct: dict, cfg: dict, p: dict, idx: int):
     st.markdown(f"<div style='font-size:0.85em;color:#888;margin-bottom:8px'>"
                 f"저점 POINT = <b>${pre['lo_point']:,.2f}</b>&ensp;·&ensp;고점 POINT = <b>${pre['hi_point']:,.2f}</b>"
                 f"&ensp;·&ensp;회당 매수 예산 = <b>${pre['budget']:,.0f}</b>&ensp;·&ensp;"
-                f"매도 수량 = <b>{pre['sell_qty']:,}주</b> (보유의 {pre['sell_ratio'] * 100:.0f}%)</div>",
-                unsafe_allow_html=True)
+                f"매도 수량 = <b>{pre['sell_qty']:,}주</b> (보유의 {pre['sell_ratio'] * 100:.0f}%)"
+                + (f"&ensp;·&ensp;오늘 매수 회차 = <b>{pre['tier']}차</b> / {pre['tier_k']}"
+                   + ("" if pre["tier"] <= pre["tier_k"] else " (회차 소진 — 매수 없음)") if pre.get("tier") else "")
+                + ("&ensp;·&ensp;<b style='color:#C62828'>⚠️ 변동성 위험 달 — 매수금 축소</b>" if pre.get("risk") else "")
+                + "</div>", unsafe_allow_html=True)
 
     use_real = st.toggle("실제 보유 수량·예수금으로 계산", key=f"ibs_{sfx}_real",
                          help="실제 체결이 모델과 달라졌을 때 사용합니다. 저점·고점·사이클 투자금은 모델 값을 씁니다.")

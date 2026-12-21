@@ -190,7 +190,17 @@ def load_ohlc(ticker, start="2009-01-01"):
 # 웹 앱용 — 고점저점형 상세 백테스트 · 오늘 주문 계산
 # ══════════════════════════════════════════════════════════════
 DEFAULTS = dict(lo_n=3, hi_n=3, split=5, min_sell=0.5, buy_ibs=0.15, sell_ibs=0.80, renew=10,
-                fee=0.00023, sec=0.0000278)
+                fee=0.00023, sec=0.0000278,
+                tier_k=0, tier_w1=0.2, tier_g=1.0, depth=0.0, cap=1.0, vsplit=1.0)
+# 확장 손잡이 (모두 기본값이면 원래 규칙과 같다)
+#   tier_k  : 최대 회차 (0 = 회차 없이 투자금 ÷ 분할수). 회차 n 의 매수금 = 투자금 × tier_w1 × tier_g^(n−1).
+#             매도가 체결되면 다음 거래일부터 1차로 되돌아간다.
+#   depth   : IBS 깊이 가중 d — 매수 IBS 구간을 4칸으로 나눠 깊이 내려갈수록 매수금 × (1−0.75d · 1−0.25d · 1+0.25d · 1+0.75d)
+#             → 실제 주문은 같은 날 LOC 매수 최대 4줄 (기본 1줄 + 더 낮은 가격 3줄).
+#   cap     : 총 매수 원가 한도 (투자금 대비, 장 시작 시점 원가 기준)
+#   vsplit  : 변동성 레짐(V1) 위험 달에는 매수금 ÷ vsplit  (판정: 월말 SOXX 변동성 — dss_engine 과 같은 식)
+EXT_KEYS = ("tier_k", "tier_w1", "tier_g", "depth", "cap", "vsplit")
+DEPTH_STEPS = 4
 # 원본 성과표 값 (저점 2 · 고점 5) — 원본 대조는 이 값 + 수수료 0 으로
 SHEET_PARAMS = dict(lo_n=2, hi_n=5, split=5, min_sell=0.5, buy_ibs=0.15, sell_ibs=0.80, renew=10,
                     fee=0.0, sec=0.0)
@@ -199,7 +209,65 @@ PRESETS = {
     "🔥 4분할 (수익 ↑ · 낙폭 ↑)": dict(lo_n=3, hi_n=3, split=4, min_sell=0.5, buy_ibs=0.15, sell_ibs=0.80, renew=10),
     "🛡️ 8분할 (수익 ↓ · 낙폭 ↓)": dict(lo_n=3, hi_n=3, split=8, min_sell=0.5, buy_ibs=0.15, sell_ibs=0.80, renew=10),
     "📜 원본값 (저점 2 · 고점 5)": dict(lo_n=2, hi_n=5, split=5, min_sell=0.5, buy_ibs=0.15, sell_ibs=0.80, renew=10),
+    "🧱 버팀형 (SOXL · 7회차)": dict(lo_n=3, hi_n=2, split=5, min_sell=0.30, buy_ibs=0.30, sell_ibs=0.80, renew=5,
+                                tier_k=7, tier_w1=0.11, tier_g=1.4, depth=0.6, cap=0.9, vsplit=2.0),
+    "⛰️ 꼭대기형 (SOXL · 6회차)": dict(lo_n=3, hi_n=2, split=5, min_sell=0.55, buy_ibs=0.30, sell_ibs=0.90, renew=10,
+                                 tier_k=6, tier_w1=0.12, tier_g=1.4, depth=0.6, cap=1.0, vsplit=2.0),
 }
+
+
+def _ext(params: dict) -> dict:
+    d = {k: DEFAULTS[k] for k in EXT_KEYS}
+    d.update({k: v for k, v in (params or {}).items() if k in EXT_KEYS and v is not None})
+    return dict(tier_k=int(d["tier_k"]), tier_w1=float(d["tier_w1"]), tier_g=float(d["tier_g"]),
+                depth=float(d["depth"]), cap=float(d["cap"]), vsplit=float(d["vsplit"]))
+
+
+def is_ext(params: dict) -> bool:
+    x = _ext(params)
+    return bool(x["tier_k"] or x["depth"] or x["cap"] < 1.0 or x["vsplit"] != 1.0)
+
+
+def regime_months(need_period=None) -> dict:
+    """{월 Period: '위험'|'안정'|'승부'} — DSS 변동성 레짐(V1)과 같은 판정 (SOXX)."""
+    import types
+    import dss_engine as DE
+    return DE._regime_months_for(types.SimpleNamespace(vol_risk_pct=0.70), None, need_period)
+
+
+def next_trading_day(last_date):
+    import dss_engine as DE
+    return DE.next_us_trading_days(pd.Timestamp(last_date), 1)[0]      # 기준일 다음 날부터 센다
+
+
+def base_budget(x: dict, split: int, cyc: float, tier: int, risk: bool) -> float:
+    """그날의 기준 매수금 (깊이 가중·한도 적용 전). tier = 지금까지 이어 산 횟수 (0 이면 1차)."""
+    if x["tier_k"]:
+        amt = cyc * x["tier_w1"] * x["tier_g"] ** tier if tier < x["tier_k"] else 0.0
+    else:
+        amt = cyc / split
+    if risk and x["vsplit"] > 0:
+        amt /= x["vsplit"]
+    return amt
+
+
+def depth_factor(depth: float, j: int) -> float:
+    """깊이 칸 j (0 = 매수가 바로 아래 … 3 = 저가 근처) 의 매수금 배수."""
+    return 1.0 + depth * (-0.75 + 0.5 * j) if depth else 1.0
+
+
+def depth_prices(low: float, rng: float, buy_ibs: float) -> list:
+    """깊이 칸 경계 가격 (칸 1·2·3 의 상단) — 매수 IBS 가격의 75% · 50% · 25% 지점."""
+    return [low + buy_ibs * rng * (1 - j / DEPTH_STEPS) for j in range(1, DEPTH_STEPS)]
+
+
+def ladder_qty(base: float, depth: float, bpx: float, fee: float, remain: float, room: float) -> list:
+    """깊이 칸별 누적 매수 수량 [칸0, 칸1, 칸2, 칸3]."""
+    out = []
+    for j in range(DEPTH_STEPS if depth else 1):
+        amt = min(base * depth_factor(depth, j), remain, room)
+        out.append(int(amt / (bpx * (1 + fee))) if bpx > 0 and amt > 0 else 0)
+    return out
 
 
 def _hlp(params: dict) -> HLParams:
@@ -217,13 +285,17 @@ def sell_ratio(cash, cyc, min_sell):
     return min_sell + prog * (1 - min_sell), prog
 
 
-def run_backtest(df: pd.DataFrame, params: dict, capital: float = 10000.0, start=None, end=None, adj=None) -> dict:
+def run_backtest(df: pd.DataFrame, params: dict, capital: float = 10000.0, start=None, end=None, adj=None,
+                 regime: dict = None) -> dict:
     """고점저점형 상세 백테스트. df: 무조정 OHLC (High·Low·Close, DatetimeIndex).
 
     반환 dict: log(일별) · trades(체결) · state(마지막 종가 이후 상태 — 다음 거래일 주문 계산용).
     adj: 자본 조정 [(날짜, 금액), ...] — 그 날짜(휴장일이면 다음 거래일) 주문 전에 예수금·사이클 투자금에 더한다.
-    run_hl() 과 같은 규칙 (조정이 없으면 총자산 일치)."""
+    run_hl() 과 같은 규칙 (조정이 없으면 총자산 일치). 확장 손잡이(EXT_KEYS)가 켜져 있으면 회차·깊이·한도·위험 달 규칙 적용.
+    regime: 월 Period → 레짐. vsplit 을 쓰는데 None 이면 SOXX 로 직접 판정한다."""
     p = _hlp(params)
+    x = _ext(params)
+    use_reg = x["vsplit"] != 1.0
     d = df if end is None else df[df.index <= pd.Timestamp(end)]
     H, L, C = d["High"].to_numpy(float), d["Low"].to_numpy(float), d["Close"].to_numpy(float)
     idx = d.index
@@ -233,6 +305,11 @@ def run_backtest(df: pd.DataFrame, params: dict, capital: float = 10000.0, start
     ibs = ibs_of(H, L, C)
     cash, sh, cost, cyc, pend = float(capital), 0, 0.0, float(capital), 0.0
     rows, trades = [], []
+    tier = 0
+    if use_reg and regime is None and len(idx):
+        regime = regime_months(idx[-1].to_period("M"))
+    risk_a = (np.array([regime.get(pp) == "위험" for pp in idx.to_period("M")]) if use_reg and regime
+              else np.zeros(len(idx), bool))
     flows = sorted((pd.Timestamp(d), float(a)) for d, a in (adj or []) if float(a) != 0.0)
     fi, cum_real = 0, 0.0
     for i in range(s0, len(C)):
@@ -249,6 +326,8 @@ def run_backtest(df: pd.DataFrame, params: dict, capital: float = 10000.0, start
         c, bpx, spx = C[i], bpx_a[i], spx_a[i]
         ratio, prog = sell_ratio(cash, cyc, p.min_sell)
         remain = max(min(cash, cyc), 0.0)
+        room = cyc * x["cap"] - cost if x["cap"] < 1.0 else np.inf      # 장 시작 시점 원가 기준
+        base = base_budget(x, p.split, cyc, tier, bool(risk_a[i]))
         bq = sq = 0
         pnl = 0.0
         if sh > 0 and c >= spx:
@@ -263,8 +342,9 @@ def run_backtest(df: pd.DataFrame, params: dict, capital: float = 10000.0, start
             cost -= part
             sh -= sq
             trades.append((idx[i], "매도", sq, c, got, pnl, ratio * 100, avg))
-        if c <= bpx and remain > 0:
-            amt = min(cyc / p.split, remain)
+        if c <= bpx and remain > 0 and room > 0 and base > 0:
+            j = sum(c <= t for t in depth_prices(L[i], H[i] - L[i], p.buy_ibs)) if x["depth"] else 0
+            amt = min(base * depth_factor(x["depth"], j), remain, room)
             bq = int(amt / (bpx * (1 + p.fee))) if bpx > 0 else 0
             if bq >= 1:
                 pay = bq * c * (1 + p.fee)
@@ -274,6 +354,8 @@ def run_backtest(df: pd.DataFrame, params: dict, capital: float = 10000.0, start
                 trades.append((idx[i], "매수", bq, c, pay, 0.0, np.nan, np.nan))
             else:
                 bq = 0
+        if x["tier_k"]:                                   # 매도가 나오면 다음 거래일부터 1차
+            tier = 0 if (sq or sh == 0) else tier + (1 if bq else 0)
         rows.append((idx[i], H[i], L[i], c, ibs[i], bpx, spx, bq, sq, sh, (cost / sh if sh else np.nan),
                      cash, sh * c, cash + sh * c, cyc, prog * 100, pnl, cum_real, flow))
     log = pd.DataFrame(rows, columns=["날짜", "고가", "저가", "종가", "IBS", "매수주문가", "매도주문가", "매수수량", "매도수량",
@@ -282,7 +364,14 @@ def run_backtest(df: pd.DataFrame, params: dict, capital: float = 10000.0, start
     n_done = len(C) - s0
     renew_next = n_done % p.renew == 0 and n_done > 0        # 다음 거래일이 갱신일인가
     pending_flow = sum(a for _, a in flows[fi:])              # 아직 반영 안 된(미래 날짜) 조정
+    risk_next = False
+    if use_reg and regime and len(idx):
+        try:
+            risk_next = regime.get(next_trading_day(idx[-1]).to_period("M")) == "위험"
+        except Exception:
+            risk_next = bool(risk_a[-1])
     state = dict(cash=cash, shares=int(sh), cost=cost, cyc=cyc + (pend if renew_next else 0.0), cum_realized=cum_real,
+                 tier=int(tier), risk=bool(risk_next),
                  pending_flow=pending_flow,
                  pend=0.0 if renew_next else pend, days=n_done,
                  last_date=idx[-1] if len(idx) else None,
@@ -303,8 +392,15 @@ def plan_today(state: dict, params: dict, high: float = None, low: float = None,
     cyc = float(state["cyc"])
     ratio, prog = sell_ratio(ca, cyc, p.min_sell)
     remain = max(min(ca, cyc), 0.0)
-    budget = min(cyc / p.split, remain)
-    out = dict(lo_point=state["lo_point"], hi_point=state["hi_point"], budget=budget, sell_ratio=ratio, progress=prog,
+    x = _ext(params)
+    tier, risk = int(state.get("tier", 0) or 0), bool(state.get("risk", False))
+    cost0 = float(state.get("cost", 0.0) or 0.0)
+    if shares is not None and state.get("shares"):          # 실제 보유 수량으로 볼 때는 원가도 비례로
+        cost0 = cost0 * sh / state["shares"]
+    room = cyc * x["cap"] - cost0 if x["cap"] < 1.0 else np.inf
+    base = base_budget(x, p.split, cyc, tier, risk)
+    budget = max(min(base * depth_factor(x["depth"], 0), remain, room), 0.0)     # 기본(첫 줄) 매수금
+    out = dict(tier=(tier + 1 if x["tier_k"] else None), tier_k=x["tier_k"], risk=risk, base=base, ladder=None,lo_point=state["lo_point"], hi_point=state["hi_point"], budget=budget, sell_ratio=ratio, progress=prog,
                sell_qty=(min(sh, max(int(sh * ratio + 1e-9), 1)) if sh > 0 else 0), shares=sh, cash=ca, cyc=cyc,
                buy_ibs_px=None, sell_ibs_px=None, buy_px=None, sell_px=None, buy_qty=None,
                high=high, low=low)
@@ -315,6 +411,15 @@ def plan_today(state: dict, params: dict, high: float = None, low: float = None,
         out["buy_px"] = max(out["buy_ibs_px"], state["lo_point"])
         out["sell_px"] = min(out["sell_ibs_px"], state["hi_point"])
         out["buy_qty"] = int(budget / (out["buy_px"] * (1 + p.fee))) if budget > 0 else 0
+        if x["depth"] and budget > 0:
+            cum = ladder_qty(base, x["depth"], out["buy_px"], p.fee, remain, room)
+            px = [out["buy_px"]] + depth_prices(low, rng, p.buy_ibs)
+            lad, prev = [], 0
+            for pj, qj in zip(px, cum):
+                if qj - prev > 0 and pj <= out["buy_px"] + 1e-9:
+                    lad.append((pj, qj - prev))
+                    prev = qj
+            out["ladder"] = lad
     return out
 
 
@@ -370,10 +475,16 @@ def account_model(df: pd.DataFrame, acct: dict) -> dict:
     if not len(r["log"]):                                   # 시작일이 아직 오지 않음
         fresh = True
         state = dict(cash=cap + sum(a for _, a in adj), shares=0, cost=0.0, cyc=cap, cum_realized=0.0,
-                     pending_flow=0.0, pend=0.0, days=0, last_date=df.index[-1],
+                     pending_flow=0.0, pend=0.0, days=0, last_date=df.index[-1], tier=0, risk=False,
                      lo_point=float(df["Close"].iloc[-int(P["lo_n"]):].min()),
                      hi_point=float(df["Close"].iloc[-int(P["hi_n"]):].max()),
                      last_close=float(df["Close"].iloc[-1]))
+        if _ext(P)["vsplit"] != 1.0:
+            try:
+                nd = next_trading_day(df.index[-1])
+                state["risk"] = regime_months(nd.to_period("M")).get(nd.to_period("M")) == "위험"
+            except Exception:
+                pass
     elif state.get("pending_flow"):
         state = dict(state, cash=state["cash"] + state["pending_flow"],
                      cyc=max(state["cyc"] + state["pending_flow"], 0.0))
@@ -389,7 +500,9 @@ def build_order_text(name: str, ticker: str, order_day, pre: dict, P: dict, pl: 
         L.append(f"전일 종가 ${state['last_close']:,.2f}{tail}")
     L += ["", "<b>📌 오늘의 기준값</b>",
           f"저점 POINT <b>${pre['lo_point']:,.2f}</b> · 고점 POINT <b>${pre['hi_point']:,.2f}</b>",
-          f"회당 매수 예산 ${pre['budget']:,.0f}",
+          f"회당 매수 예산 ${pre['budget']:,.0f}"
+          + (f" ({pre['tier']}차/{pre['tier_k']})" if pre.get("tier") else "")
+          + (" · ⚠️ 변동성 위험 달 (매수 축소)" if pre.get("risk") else ""),
           f"매도 수량 {pre['sell_qty']:,}주 (보유의 {pre['sell_ratio'] * 100:.0f}% · 진행률 {pre['progress'] * 100:.0f}%)",
           "", "<b>📐 마감 10~15분 전 계산</b>",
           f"매수가 = MAX(저가 + {P['buy_ibs'] * 100:g}% × (고가−저가), {pre['lo_point']:,.2f})",
@@ -398,6 +511,8 @@ def build_order_text(name: str, ticker: str, order_day, pre: dict, P: dict, pl: 
         L += ["", f"<b>🕓 마감 직전 주문</b> (고가 ${pl['high']:,.2f} · 저가 ${pl['low']:,.2f})"]
         if pl.get("buy_qty"):
             L.append(f"🔴 매수 LOC ${px_floor(pl['buy_px']):,.2f} × {pl['buy_qty']:,}주")
+            for px, q in (pl.get("ladder") or [])[1:]:
+                L.append(f"🔴 매수 LOC ${px_floor(px):,.2f} × {q:,}주 (깊이 추가)")
         if pl.get("sell_qty"):
             L.append(f"🔵 매도 LOC ${px_ceil(pl['sell_px']):,.2f} × {pl['sell_qty']:,}주")
         if not pl.get("buy_qty") and not pl.get("sell_qty"):
@@ -430,7 +545,7 @@ ORDER_MARK = "IBS 주문 기준값"
 
 def write_order_sheet(gc, gs_url: str, ws_name: str, acct_name: str, ticker: str = "", order_day="",
                       pre: dict = None, P: dict = None, pl: dict = None, source: str = "웹", error: str = "") -> int:
-    """주문 탭 A1 부터 기준값(+ 주문)을 기록. gc = gspread client. 반환 = 주문 줄 수.
+    """주문 탭 A1 부터 기준값(+ 주문)을 기록 (6~21행 기준값 · 23행 머리글 · 24행~ 주문). gc = gspread client. 반환 = 주문 줄 수.
 
     - 탭이 없으면 새로 만들고, 이미 있는데 A1 이 표식(ORDER_MARK)이 아니면 쓰지 않는다 (다른 탭 덮어쓰기 방지).
     - error 가 있으면 상태를 ERROR 로 적고 기준값·주문을 비운다 — 자동화가 어제 값을 오늘 값으로 쓰지 않게.
@@ -457,6 +572,10 @@ def write_order_sheet(gc, gs_url: str, ws_name: str, acct_name: str, ticker: str
             ["회당 매수 예산", round(pre["budget"], 2)], ["수수료 (편도)", P["fee"]],
             ["보유 수량", int(pre["shares"])], ["예수금", round(pre["cash"], 2)],
             ["매도 비율", round(pre["sell_ratio"], 4)], ["매도 수량", int(pre["sell_qty"])],
+            ["오늘 매수 회차", (pre.get("tier") or ""), (f"최대 {pre['tier_k']}" if pre.get("tier") else "")],
+            ["변동성 위험 달", "Y" if pre.get("risk") else "N"],
+            ["기준 매수금 (깊이 전)", round(pre.get("base", pre["budget"]), 2)],
+            ["깊이 가중", (P.get("depth", 0) or 0), "칸 경계 = 저가 + 매수IBS × (고가−저가) × 75% · 50% · 25%"],
             ["매수가 식", "MAX(저가 + 매수IBS × (고가 − 저가), 저점 POINT)"],
             ["매도가 식", "MIN(저가 + 매도IBS × (고가 − 저가), 고점 POINT)"],
             [""],
@@ -465,6 +584,9 @@ def write_order_sheet(gc, gs_url: str, ws_name: str, acct_name: str, ticker: str
             if pl.get("buy_qty"):
                 rows.append(["매수", "LOC", px_floor(pl["buy_px"]), int(pl["buy_qty"]), pl["high"], pl["low"], "마감 직전 계산"])
                 n += 1
+                for px, q in (pl.get("ladder") or [])[1:]:
+                    rows.append(["매수", "LOC", px_floor(px), int(q), pl["high"], pl["low"], "깊이 추가"])
+                    n += 1
             if pl.get("sell_qty"):
                 rows.append(["매도", "LOC", px_ceil(pl["sell_px"]), int(pl["sell_qty"]), pl["high"], pl["low"], "마감 직전 계산"])
                 n += 1
@@ -476,6 +598,6 @@ def write_order_sheet(gc, gs_url: str, ws_name: str, acct_name: str, ticker: str
             if pre["sell_qty"] > 0:
                 rows.append(["매도", "LOC", px_ceil(pre["hi_point"]), int(pre["sell_qty"]), "", "", "기본 주문 (고가·저가 미입력)"])
                 n += 1
-    ws.batch_clear(["A1:G30"])
+    ws.batch_clear(["A1:G40"])
     ws.update(range_name="A1", values=rows, value_input_option="RAW")
     return n
