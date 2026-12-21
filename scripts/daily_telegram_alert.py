@@ -15,7 +15,8 @@ Google Sheets users 탭의 모든 사용자에게
   8. 만능 스위치  (ms_tg_chat_id / ms_tg_token + manse_config 종목별)
   9. TQ200        (tq200_config 내 tg_chat_id / tg_token — 매일: 신호일은 주문표, 그 외는 현황)
  10. 듀얼스나이퍼 TQ (dstq_config 내 tg_chat_id / tg_token + account — 매일 주문표/현황)
- 11. IBS 매매     (ibs_config 내 tg_chat_id / tg_token + 계좌별 — 장 시작 전 기준값, tg_auto=False 면 끔)
+ 11. IBS 매매     (ibs_config 내 tg_chat_id / tg_token + 계좌별 — 장 시작 전 기준값, tg_auto=False 면 끔
+                   · gs_url + gs_sheets 가 있으면 계좌별 주문 탭도 갱신, 계산 실패 시 탭에 ERROR 기록)
 """
 
 import os, sys, json, math, time, requests
@@ -2503,7 +2504,24 @@ def calc_ibs_order(acct_name: str, acct: dict) -> dict:
     pre = plan_today(m["state"], m["P"])
     prev_ibs = float(ibs_of(df["High"].values[-1:], df["Low"].values[-1:], df["Close"].values[-1:])[0])
     text = build_order_text(acct_name, ticker, next_day, pre, m["P"], None, state=m["state"], prev_ibs=prev_ibs)
-    return dict(text=text, pre=pre, ticker=ticker, next_day=next_day)
+    return dict(text=text, pre=pre, P=m["P"], ticker=ticker, next_day=next_day)
+
+
+def write_ibs_sheet(gc, gs_url: str, ws_name: str, acct_name: str, label: str, ib: dict = None, error: str = ""):
+    """IBS 주문 탭 갱신 (실패해도 발송 흐름은 계속). 반환: 오류 문구 또는 ""."""
+    try:
+        from ibs_engine import write_order_sheet
+        if error or ib is None:
+            write_order_sheet(gc, gs_url, ws_name, acct_name, source="12시 자동", error=error or "계산 실패")
+            print(f"    📊 [{label}] '{ws_name}' 탭에 ERROR 기록")
+        else:
+            n = write_order_sheet(gc, gs_url, ws_name, acct_name, ib["ticker"], ib["next_day"], ib["pre"], ib["P"],
+                                  None, source="12시 자동")
+            print(f"    📊 [{label}] '{ws_name}' 탭 갱신 (기본 주문 {n}건)")
+        return ""
+    except Exception as e:
+        print(f"    ⚠️ [{label}] 주문 탭 갱신 실패 → {e}")
+        return str(e)
 
 
 # ══════════════════════════════════════════════════════════════
@@ -3628,28 +3646,41 @@ def main():
             ib_accounts = ib_cfg.get("accounts", {})
             ib_accounts = ib_accounts if isinstance(ib_accounts, dict) else {}
             ib_auto = ib_cfg.get("tg_auto", True) not in (False, 0, "0", "false", "False", "")
+            ib_gs_url = str(ib_cfg.get("gs_url", "")).strip()
+            ib_sheets = ib_cfg.get("gs_sheets", {})
+            ib_sheets = ib_sheets if isinstance(ib_sheets, dict) else {}
 
-            if not ds_only and ib_chat_id and ib_token and ib_accounts and ib_auto:
+            _ib_tg = bool(ib_chat_id and ib_token and ib_auto)                    # 텔레그램 기준값 발송
+            _ib_gs = bool(ib_gs_url and any(str(v).strip() for v in ib_sheets.values()))   # 주문 탭 갱신
+            if not ds_only and ib_accounts and (_ib_tg or _ib_gs):
                 print(f"  👤 {username} [IBS]: {list(ib_accounts.keys())} 처리 중...")
                 for _ib_name, _ib_acct in ib_accounts.items():
                     _label = f"IBS/{_ib_name}"
+                    _ib_sheet = str(ib_sheets.get(_ib_name, "")).strip()
                     try:
                         _ib = calc_ibs_order(_ib_name, _ib_acct if isinstance(_ib_acct, dict) else {})
                     except Exception as e:
                         print(f"    ❌ [{_label}] 계산 오류 → {e}")
                         fail_count += 1
                         user_warnings.append(f"[{_label}] ❌ 기준값 미발송: {e}")
+                        if ib_gs_url and _ib_sheet:
+                            write_ibs_sheet(client, ib_gs_url, _ib_sheet, _ib_name, _label, error=f"계산 오류: {e}")
                         continue
                     if _ib.get("skip"):
                         print(f"    ⏭️  [{_label}] {_ib['skip']} → 발송 안 함")
                         continue
-                    ok, resp = send_telegram(ib_chat_id, ib_token, _ib["text"], parse_mode="HTML")
-                    if ok:
-                        print(f"    ✅ [{_label}] {_ib['ticker']} 기준값 발송 성공")
-                        ok_count += 1
-                    else:
-                        print(f"    ❌ [{_label}] 발송 실패 → {resp}")
-                        fail_count += 1
+                    if _ib_tg:
+                        ok, resp = send_telegram(ib_chat_id, ib_token, _ib["text"], parse_mode="HTML")
+                        if ok:
+                            print(f"    ✅ [{_label}] {_ib['ticker']} 기준값 발송 성공")
+                            ok_count += 1
+                        else:
+                            print(f"    ❌ [{_label}] 발송 실패 → {resp}")
+                            fail_count += 1
+                    if ib_gs_url and _ib_sheet:
+                        _gs_err = write_ibs_sheet(client, ib_gs_url, _ib_sheet, _ib_name, _label, _ib)
+                        if _gs_err:
+                            user_warnings.append(f"[{_label}] ⚠️ 주문 탭('{_ib_sheet}') 갱신 실패: {_gs_err}")
             else:
                 print(f"  ⏭️  {username} [IBS]: 미설정 → 건너뜀")
                 skip_count += 1

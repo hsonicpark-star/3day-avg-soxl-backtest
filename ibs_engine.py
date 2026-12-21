@@ -423,3 +423,59 @@ def build_order_text(name: str, ticker: str, order_day, pre: dict, P: dict, pl: 
     L.append(f"예수금 ${pre['cash']:,.0f}"
              + (f" · 총자산 ${pre['cash'] + pre['shares'] * state['last_close']:,.0f}" if state is not None else ""))
     return "\n".join(L)
+
+
+ORDER_MARK = "IBS 주문 기준값"
+
+
+def write_order_sheet(gc, gs_url: str, ws_name: str, acct_name: str, ticker: str = "", order_day="",
+                      pre: dict = None, P: dict = None, pl: dict = None, source: str = "웹", error: str = "") -> int:
+    """주문 탭 A1 부터 기준값(+ 주문)을 기록. gc = gspread client. 반환 = 주문 줄 수.
+
+    - 탭이 없으면 새로 만들고, 이미 있는데 A1 이 표식(ORDER_MARK)이 아니면 쓰지 않는다 (다른 탭 덮어쓰기 방지).
+    - error 가 있으면 상태를 ERROR 로 적고 기준값·주문을 비운다 — 자동화가 어제 값을 오늘 값으로 쓰지 않게.
+    - pl(고가·저가 반영 계획)이 없으면 저점·고점 POINT 가격의 기본 주문을 적는다."""
+    import gspread
+    sh = gc.open_by_url(gs_url)
+    try:
+        ws = sh.worksheet(ws_name)
+        a1 = (ws.acell("A1").value or "").strip()
+        if a1 and a1 != ORDER_MARK:
+            raise ValueError(f"'{ws_name}' 탭에는 이미 다른 내용이 있습니다 — IBS 전용 탭 이름을 지정하세요.")
+    except gspread.WorksheetNotFound:
+        ws = sh.add_worksheet(title=ws_name, rows=40, cols=8)
+    now = pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y-%m-%d %H:%M:%S")
+    head = [[ORDER_MARK, acct_name], ["상태", "ERROR" if error else "OK", error or ""],
+            ["업데이트 (KST)", now, source], ["주문일", str(order_day)], ["종목", ticker]]
+    n = 0
+    if error or pre is None:
+        rows = head
+    else:
+        rows = head + [
+            ["저점 POINT", round(pre["lo_point"], 4)], ["고점 POINT", round(pre["hi_point"], 4)],
+            ["매수 IBS", P["buy_ibs"]], ["매도 IBS", P["sell_ibs"]],
+            ["회당 매수 예산", round(pre["budget"], 2)], ["수수료 (편도)", P["fee"]],
+            ["보유 수량", int(pre["shares"])], ["예수금", round(pre["cash"], 2)],
+            ["매도 비율", round(pre["sell_ratio"], 4)], ["매도 수량", int(pre["sell_qty"])],
+            ["매수가 식", "MAX(저가 + 매수IBS × (고가 − 저가), 저점 POINT)"],
+            ["매도가 식", "MIN(저가 + 매도IBS × (고가 − 저가), 고점 POINT)"],
+            [""],
+            ["구분", "주문", "주문가", "수량", "당일 고가", "당일 저가", "비고"]]
+        if pl and pl.get("buy_px"):
+            if pl.get("buy_qty"):
+                rows.append(["매수", "LOC", px_floor(pl["buy_px"]), int(pl["buy_qty"]), pl["high"], pl["low"], "마감 직전 계산"])
+                n += 1
+            if pl.get("sell_qty"):
+                rows.append(["매도", "LOC", px_ceil(pl["sell_px"]), int(pl["sell_qty"]), pl["high"], pl["low"], "마감 직전 계산"])
+                n += 1
+        else:
+            if pre["budget"] > 0:
+                rows.append(["매수", "LOC", px_floor(pre["lo_point"]),
+                             int(pre["budget"] / (pre["lo_point"] * (1 + P["fee"]))), "", "", "기본 주문 (고가·저가 미입력)"])
+                n += 1
+            if pre["sell_qty"] > 0:
+                rows.append(["매도", "LOC", px_ceil(pre["hi_point"]), int(pre["sell_qty"]), "", "", "기본 주문 (고가·저가 미입력)"])
+                n += 1
+    ws.batch_clear(["A1:G30"])
+    ws.update(range_name="A1", values=rows, value_input_option="RAW")
+    return n

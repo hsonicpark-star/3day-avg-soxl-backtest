@@ -101,7 +101,7 @@ def _save_cfg(cfg: dict):
 # ──────────────────────────────────────────────
 # 일별 매매 기록 (B방식: 과거 기록 불변, 새 날짜만 누적) + 구글시트
 # ──────────────────────────────────────────────
-_ORDER_MARK = "IBS 주문 기준값"
+_ORDER_MARK = E.ORDER_MARK
 
 
 def _fl(v) -> float:
@@ -206,49 +206,8 @@ def _save_history(log: pd.DataFrame, tk: str, acct_name: str, cfg: dict):
 
 def _write_orders_to_sheet(gs_url: str, ws_name: str, acct_name: str, tk: str, order_day, pre: dict, P: dict,
                            pl: dict = None) -> int:
-    """주문 기준값(+ 고가·저가를 넣었으면 최종 LOC 주문)을 워크시트 A1 부터 기록.
-    탭이 없으면 새로 만들고, 이미 있는데 IBS 주문 탭이 아니면 쓰지 않는다 (다른 탭 덮어쓰기 방지)."""
-    import gspread
-    sh = _gs_client().open_by_url(gs_url)
-    try:
-        ws = sh.worksheet(ws_name)
-        a1 = (ws.acell("A1").value or "").strip()
-        if a1 and a1 != _ORDER_MARK:
-            raise ValueError(f"'{ws_name}' 탭에는 이미 다른 내용이 있습니다 — IBS 전용 탭 이름을 지정하세요.")
-    except gspread.WorksheetNotFound:
-        ws = sh.add_worksheet(title=ws_name, rows=40, cols=8)
-    fl, ce = _fl, _ce
-    rows = [[_ORDER_MARK, acct_name],
-            ["업데이트 (KST)", pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y-%m-%d %H:%M:%S")],
-            ["주문일", str(order_day)], ["종목", tk],
-            ["저점 POINT", round(pre["lo_point"], 4)], ["고점 POINT", round(pre["hi_point"], 4)],
-            ["매수 IBS", P["buy_ibs"]], ["매도 IBS", P["sell_ibs"]],
-            ["회당 매수 예산", round(pre["budget"], 2)], ["수수료 (편도)", P["fee"]],
-            ["보유 수량", int(pre["shares"])], ["예수금", round(pre["cash"], 2)],
-            ["매도 비율", round(pre["sell_ratio"], 4)], ["매도 수량", int(pre["sell_qty"])],
-            ["매수가 식", "MAX(저가 + 매수IBS × (고가 − 저가), 저점 POINT)"],
-            ["매도가 식", "MIN(저가 + 매도IBS × (고가 − 저가), 고점 POINT)"],
-            [""],
-            ["구분", "주문", "주문가", "수량", "당일 고가", "당일 저가", "비고"]]
-    n = 0
-    if pl and pl.get("buy_px"):
-        if pl.get("buy_qty"):
-            rows.append(["매수", "LOC", fl(pl["buy_px"]), int(pl["buy_qty"]), pl["high"], pl["low"], "마감 직전 계산"])
-            n += 1
-        if pl.get("sell_qty"):
-            rows.append(["매도", "LOC", ce(pl["sell_px"]), int(pl["sell_qty"]), pl["high"], pl["low"], "마감 직전 계산"])
-            n += 1
-    else:
-        if pre["budget"] > 0:
-            rows.append(["매수", "LOC", fl(pre["lo_point"]), int(pre["budget"] / (pre["lo_point"] * (1 + P["fee"]))),
-                         "", "", "기본 주문 (고가·저가 미입력)"])
-            n += 1
-        if pre["sell_qty"] > 0:
-            rows.append(["매도", "LOC", ce(pre["hi_point"]), int(pre["sell_qty"]), "", "", "기본 주문 (고가·저가 미입력)"])
-            n += 1
-    ws.batch_clear(["A1:G30"])
-    ws.update(range_name="A1", values=rows, value_input_option="RAW")
-    return n
+    """주문 기준값(+ 고가·저가를 넣었으면 최종 LOC 주문)을 계좌 전용 탭에 기록 — ibs_engine.write_order_sheet 한 곳."""
+    return E.write_order_sheet(_gs_client(), gs_url, ws_name, acct_name, tk, order_day, pre, P, pl, source="웹")
 
 
 # ──────────────────────────────────────────────
@@ -1768,6 +1727,7 @@ def render_settings_tab():
                     + "**3. URL 붙여넣기** — 주소창의 URL 을 아래에 넣고 **시트 연결 테스트** → **저장하기**.\n\n"
                     "**기록되는 탭**\n"
                     "- 계좌별 주문 탭 (아래에서 이름 지정): A1 부터 기준값(저점·고점 POINT · 회당 예산 · 매도 수량)과 LOC 주문. "
+                    "평일 낮 12시에 장 시작 전 기준값으로 자동 갱신되고, 웹의 '주문 시트 전송'으로 마감 직전 주문을 덮어쓸 수 있습니다. "
                     "탭이 없으면 새로 만들고, 다른 내용이 있는 탭에는 쓰지 않습니다.\n"
                     "- `ibs_{계좌명}_매매기록`: 주문표를 불러올 때마다 새 날짜의 일별 기록이 추가됩니다.")
         gs_url = st.text_input("스프레드시트 URL", value=cfg.get("gs_url", ""),
@@ -1779,7 +1739,8 @@ def render_settings_tab():
         if not accounts:
             st.info("등록된 계좌가 없습니다. 주문표 탭에서 먼저 계좌를 추가하세요.")
         else:
-            st.caption("각 계좌의 주문 기준값을 전송할 워크시트(탭) 이름을 지정합니다. 없으면 자동 생성됩니다.")
+            st.caption("각 계좌의 주문 기준값을 전송할 워크시트(탭) 이름을 지정합니다. 없으면 자동 생성됩니다. "
+                       "저장해 두면 평일 낮 12시에 장 시작 전 기준값으로 자동 갱신됩니다 (B2 = 상태 OK/ERROR · B4 = 주문일).")
             for an in accounts:
                 sheet_in[an] = st.text_input(f"📊 {an}", value=gs_sheets.get(an, f"IBS_{an}"),
                                              placeholder=f"예: IBS_{an}", key=f"ibs_gs_sheet_{an}")
