@@ -217,11 +217,12 @@ def sell_ratio(cash, cyc, min_sell):
     return min_sell + prog * (1 - min_sell), prog
 
 
-def run_backtest(df: pd.DataFrame, params: dict, capital: float = 10000.0, start=None, end=None) -> dict:
+def run_backtest(df: pd.DataFrame, params: dict, capital: float = 10000.0, start=None, end=None, adj=None) -> dict:
     """고점저점형 상세 백테스트. df: 무조정 OHLC (High·Low·Close, DatetimeIndex).
 
     반환 dict: log(일별) · trades(체결) · state(마지막 종가 이후 상태 — 다음 거래일 주문 계산용).
-    run_hl() 과 같은 규칙 (총자산 일치)."""
+    adj: 자본 조정 [(날짜, 금액), ...] — 그 날짜(휴장일이면 다음 거래일) 주문 전에 예수금·사이클 투자금에 더한다.
+    run_hl() 과 같은 규칙 (조정이 없으면 총자산 일치)."""
     p = _hlp(params)
     d = df if end is None else df[df.index <= pd.Timestamp(end)]
     H, L, C = d["High"].to_numpy(float), d["Low"].to_numpy(float), d["Close"].to_numpy(float)
@@ -232,10 +233,19 @@ def run_backtest(df: pd.DataFrame, params: dict, capital: float = 10000.0, start
     ibs = ibs_of(H, L, C)
     cash, sh, cost, cyc, pend = float(capital), 0, 0.0, float(capital), 0.0
     rows, trades = [], []
+    flows = sorted((pd.Timestamp(d), float(a)) for d, a in (adj or []) if float(a) != 0.0)
+    fi, cum_real = 0, 0.0
     for i in range(s0, len(C)):
         if (i - s0) % p.renew == 0 and i > s0:
             cyc += pend
             pend = 0.0
+        flow = 0.0
+        while fi < len(flows) and flows[fi][0] <= idx[i]:
+            flow += flows[fi][1]
+            fi += 1
+        if flow:
+            cash += flow
+            cyc = max(cyc + flow, 0.0)
         c, bpx, spx = C[i], bpx_a[i], spx_a[i]
         ratio, prog = sell_ratio(cash, cyc, p.min_sell)
         remain = max(min(cash, cyc), 0.0)
@@ -246,11 +256,13 @@ def run_backtest(df: pd.DataFrame, params: dict, capital: float = 10000.0, start
             got = sq * c * (1 - p.fee - p.sec)
             part = cost * sq / sh
             pnl = got - part
+            avg = cost / sh
             pend += pnl
+            cum_real += pnl
             cash += got
             cost -= part
             sh -= sq
-            trades.append((idx[i], "매도", sq, c, got, pnl, ratio * 100))
+            trades.append((idx[i], "매도", sq, c, got, pnl, ratio * 100, avg))
         if c <= bpx and remain > 0:
             amt = min(cyc / p.split, remain)
             bq = int(amt / (bpx * (1 + p.fee))) if bpx > 0 else 0
@@ -259,17 +271,19 @@ def run_backtest(df: pd.DataFrame, params: dict, capital: float = 10000.0, start
                 cash -= pay
                 cost += pay
                 sh += bq
-                trades.append((idx[i], "매수", bq, c, pay, 0.0, np.nan))
+                trades.append((idx[i], "매수", bq, c, pay, 0.0, np.nan, np.nan))
             else:
                 bq = 0
         rows.append((idx[i], H[i], L[i], c, ibs[i], bpx, spx, bq, sq, sh, (cost / sh if sh else np.nan),
-                     cash, sh * c, cash + sh * c, cyc, prog * 100, pnl))
+                     cash, sh * c, cash + sh * c, cyc, prog * 100, pnl, cum_real, flow))
     log = pd.DataFrame(rows, columns=["날짜", "고가", "저가", "종가", "IBS", "매수주문가", "매도주문가", "매수수량", "매도수량",
-                                      "보유수량", "평단", "예수금", "평가금", "총자산", "투자금", "진행률", "실현손익"])
-    tr = pd.DataFrame(trades, columns=["날짜", "구분", "수량", "가격", "금액", "실현손익", "매도비율"])
+                                      "보유수량", "평단", "예수금", "평가금", "총자산", "투자금", "진행률", "실현손익", "누적실현", "입출금"])
+    tr = pd.DataFrame(trades, columns=["날짜", "구분", "수량", "가격", "금액", "실현손익", "매도비율", "평단"])
     n_done = len(C) - s0
     renew_next = n_done % p.renew == 0 and n_done > 0        # 다음 거래일이 갱신일인가
-    state = dict(cash=cash, shares=int(sh), cost=cost, cyc=cyc + (pend if renew_next else 0.0),
+    pending_flow = sum(a for _, a in flows[fi:])              # 아직 반영 안 된(미래 날짜) 조정
+    state = dict(cash=cash, shares=int(sh), cost=cost, cyc=cyc + (pend if renew_next else 0.0), cum_realized=cum_real,
+                 pending_flow=pending_flow,
                  pend=0.0 if renew_next else pend, days=n_done,
                  last_date=idx[-1] if len(idx) else None,
                  lo_point=float(C[-p.lo_n:].min()) if len(C) >= p.lo_n else np.nan,

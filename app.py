@@ -657,9 +657,9 @@ if _is_portfolio:
 # 탭 구성 & 라우팅
 # ══════════════════════════════════════════════════════════════
 if _is_ibs and ibs:
-    tab1, tab2, tab3, tab4, tab5 = st.tabs([
+    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
         "📊 백테스트", "🔍 파라미터 최적화", "📋 오늘의 주문표",
-        "📖 전략 소개", "⚙️ 개인 설정",
+        "📖 전략 소개", "📂 DB 조회", "⚙️ 개인 설정",
     ])
 elif _is_ibs and not ibs:
     st.warning("⚠️ IBS 매매 모듈을 로드하지 못했습니다.")
@@ -859,7 +859,7 @@ with tab4:
 
 with tab5:
     if _is_ibs and ibs:
-        ibs.render_settings_tab()
+        ibs.render_db_tab(params)
     elif _is_dstq and dstq:
         dstq.render_settings_tab()
     elif _is_tq200 and tq200:
@@ -884,7 +884,10 @@ with tab5:
         avg_close.render_settings_tab()
 
 # 6번째 탭 (설정) — IUO / DSS / 듀얼 / 카마릴라 / 만능 스위치
-if _is_manse and manse:
+if _is_ibs and ibs:
+    with tab6:
+        ibs.render_settings_tab()
+elif _is_manse and manse:
     with tab6:
         manse.render_settings_tab()
 elif _is_dual and dual:
