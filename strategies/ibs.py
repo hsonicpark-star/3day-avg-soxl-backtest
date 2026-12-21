@@ -607,20 +607,6 @@ def _order_rows(pl: dict) -> list:
     return rows
 
 
-def _build_order_text(name: str, tk: str, order_day, pre: dict, P: dict, pl: dict = None) -> str:
-    L = [f"🕯️ <b>IBS 매매 — {name} ({tk})</b>", f"주문일 {order_day}", "",
-         f"저점 POINT ${pre['lo_point']:,.2f} · 고점 POINT ${pre['hi_point']:,.2f}",
-         f"회당 매수 예산 ${pre['budget']:,.0f} · 매도 {pre['sell_qty']:,}주 (보유의 {pre['sell_ratio'] * 100:.0f}%)",
-         f"보유 {pre['shares']:,}주 · 예수금 ${pre['cash']:,.0f}", "",
-         f"매수가 = MAX(저가 + {P['buy_ibs'] * 100:g}% × (고가−저가), {pre['lo_point']:,.2f})",
-         f"매도가 = MIN(저가 + {P['sell_ibs'] * 100:g}% × (고가−저가), {pre['hi_point']:,.2f})"]
-    if pl and pl.get("buy_px"):
-        L += ["", "<b>마감 직전 주문</b>"]
-        for r in _order_rows(pl):
-            L.append(f"{r['구분']} LOC {r['주문가']} × {r['수량']}")
-    return "\n".join(L)
-
-
 def _daily_table(log: pd.DataFrame) -> pd.DataFrame:
     rows = []
     for r in log.itertuples(index=False):
@@ -839,20 +825,10 @@ def _render_account(acct_name: str, acct: dict, cfg: dict, p: dict, idx: int):
                 st.error(f"⛔ 전일 종가 미확보 — 최신 종가가 {last_day} 까지만 있습니다 (주문일 {order_day}). "
                          "낡은 데이터 기준의 잘못된 주문을 막기 위해 **주문표를 생성하지 않습니다.** 잠시 후 다시 시도해주세요.")
             else:
-                P = _ep(ap)
-                r = run_backtest(df, P, float(os_capital), start=str(os_start), adj=_adj_pairs(acct))
-                state = r["state"]
-                if not len(r["log"]):                      # 시작일이 아직 오지 않음
-                    state = dict(cash=float(os_capital) + sum(a for _, a in _adj_pairs(acct)), shares=0, cost=0.0,
-                                 cyc=float(os_capital), cum_realized=0.0, pending_flow=0.0, pend=0.0, days=0,
-                                 last_date=df.index[-1],
-                                 lo_point=float(df["Close"].iloc[-int(P["lo_n"]):].min()),
-                                 hi_point=float(df["Close"].iloc[-int(P["hi_n"]):].max()),
-                                 last_close=float(df["Close"].iloc[-1]))
+                m = E.account_model(df, dict(acct, params=ap, os_start=str(os_start), os_capital=float(os_capital)))
+                r, state, P = m, m["state"], m["P"]
+                if m["fresh"]:
                     st.info("ℹ️ 시작일이 최근이어서 매매 내역은 없지만, 현재 시장 데이터 기반으로 주문표를 생성했습니다.")
-                elif state.get("pending_flow"):
-                    state = dict(state, cash=state["cash"] + state["pending_flow"],
-                                 cyc=max(state["cyc"] + state["pending_flow"], 0.0))
                 _save_history(r["log"], tk, acct_name, cfg)
                 st.session_state[ss_key] = dict(log=r["log"], trades=r["trades"], state=state, P=P, ticker=tk,
                                                 order_day=order_day, os_capital=float(os_capital), os_start=os_start,
@@ -998,7 +974,8 @@ def _render_account(acct_name: str, acct: dict, cfg: dict, p: dict, idx: int):
             st.warning("개인 설정 탭에서 텔레그램 Chat ID · Bot Token 을 먼저 저장하세요.")
         else:
             out = _send_telegram(cfg["tg_token"], cfg["tg_chat_id"],
-                                 _build_order_text(acct_name, tk, order_day, pre, P, pl_final))
+                                 E.build_order_text(acct_name, tk, order_day, pre, P, pl_final, state=state,
+                                                    prev_ibs=res["prev_ibs"]))
             (st.success if out.get("ok") else st.error)("✅ 발송 성공" if out.get("ok") else f"발송 실패: {out.get('description')}")
 
     # ── 현재 보유 ──
@@ -1153,7 +1130,7 @@ def render_ordersheet_tab(params):
     p = params
     st.subheader(f"📋 오늘의 주문표  ({next_trading_date().strftime('%Y-%m-%d')})")
     st.caption("계좌별 포트폴리오를 추적하여 현황과 오늘의 LOC 주문을 표시합니다. "
-               "IBS 매매는 **마감 10~15분 전**에 그날 고가·저가로 주문가를 정합니다 (낮 12시 자동 발송 대상 아님).")
+               "IBS 매매는 **마감 10~15분 전**에 그날 고가·저가로 주문가를 정합니다 (낮 12시에는 저점·고점 POINT 등 장 시작 전 기준값이 텔레그램으로 자동 발송됩니다).")
     cfg = _load_cfg()
     accounts = cfg.get("accounts", {})
     accounts = accounts if isinstance(accounts, dict) else {}
@@ -1749,6 +1726,10 @@ def render_settings_tab():
         chat = c1.text_input("텔레그램 Chat ID", value=cfg.get("tg_chat_id", ""), placeholder="예: 1234567890", key="ibs_tg_chat_id")
         token = c2.text_input("Bot Token", value=cfg.get("tg_token", ""), placeholder="예: 123456789:AAF...",
                               type="password", key="ibs_tg_token")
+        auto = st.checkbox("🌅 장 시작 전 기준값 자동 발송 (평일 낮 12시)", value=bool(cfg.get("tg_auto", True)),
+                           key="ibs_tg_auto",
+                           help="계좌별로 저점·고점 POINT, 회당 매수 예산, 매도 수량, 주문가 식, 미리 걸어 둘 기본 주문을 보냅니다. "
+                                "최종 LOC 주문가는 마감 직전 고가·저가로 정해집니다.")
         b1, b2, _ = st.columns([1, 1, 4])
         if b1.button("📨 테스트 발송", use_container_width=True, key="ibs_tg_test"):
             if not chat or not token:
@@ -1760,10 +1741,11 @@ def render_settings_tab():
             if not chat or not token:
                 st.warning("Chat ID와 Bot Token을 모두 입력해주세요.")
             else:
-                cfg["tg_chat_id"], cfg["tg_token"] = chat, token
+                cfg["tg_chat_id"], cfg["tg_token"], cfg["tg_auto"] = chat, token, bool(auto)
                 _save_cfg(cfg)
                 st.success("✅ 저장 완료!")
-        st.caption("ℹ️ IBS 매매는 마감 직전에 주문가가 정해지므로 낮 12시 자동 발송 대상이 아닙니다.")
+        st.caption("ℹ️ 자동 발송은 장 시작 전 기준값입니다. 마감 직전 최종 주문은 주문표 탭에서 고가·저가를 넣어 계산하세요. "
+                   "체크를 바꾼 뒤에는 '저장하기'를 눌러야 반영됩니다.")
 
     st.write("")
     accounts = cfg.get("accounts", {}) if isinstance(cfg.get("accounts"), dict) else {}

@@ -15,6 +15,7 @@ Google Sheets users 탭의 모든 사용자에게
   8. 만능 스위치  (ms_tg_chat_id / ms_tg_token + manse_config 종목별)
   9. TQ200        (tq200_config 내 tg_chat_id / tg_token — 매일: 신호일은 주문표, 그 외는 현황)
  10. 듀얼스나이퍼 TQ (dstq_config 내 tg_chat_id / tg_token + account — 매일 주문표/현황)
+ 11. IBS 매매     (ibs_config 내 tg_chat_id / tg_token + 계좌별 — 장 시작 전 기준값, tg_auto=False 면 끔)
 """
 
 import os, sys, json, math, time, requests
@@ -2394,7 +2395,7 @@ def tq200_next_trading_day(d):
 
 
 def tq200_fetch_ohlc(ticker: str, adjusted: bool = False, backup: bool = False,
-                     gs_url: str = "", gc=None) -> pd.DataFrame:
+                     gs_url: str = "", gc=None, cols=("Open", "Close")) -> pd.DataFrame:
     """TQ200 용 OHLC (Open/Close). 낡았거나 구멍 난 데이터면 raise.
 
     backup=True (듀얼스나이퍼 TQ): 야후에 최신 확정 종가만 빠졌으면 만능 스위치와 같은
@@ -2421,7 +2422,7 @@ def tq200_fetch_ohlc(ticker: str, adjusted: bool = False, backup: bool = False,
         raise RuntimeError(f"⛔ {ticker} 가격 데이터를 받지 못했습니다 (yfinance)")
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
-    df = df[["Open", "Close"]].astype(float).dropna()
+    df = df[list(cols)].astype(float).dropna()
     df.index = pd.to_datetime(df.index)
     df = _filter_incomplete_today(df)
     if df.empty:
@@ -2469,6 +2470,42 @@ def calc_tq200_signal(ticker: str, tq_cfg: dict) -> dict:
 
 # ══════════════════════════════════════════════════════════════
 # 듀얼스나이퍼 TQ (200일선 홀딩 + 듀얼스나이퍼 방어) — 매일 발송
+# ══════════════════════════════════════════════════════════════
+# IBS 매매 — 장 시작 전 기준값
+#   · 설정 : users 시트의 ibs_config JSON (accounts · tg_chat_id · tg_token · tg_auto)
+#   · 내용 : 저점·고점 POINT · 회당 매수 예산 · 매도 수량 · 주문가 식 · 미리 걸어 둘 기본 주문
+#            (최종 LOC 주문가는 마감 직전 고가·저가로 정해지므로 여기서는 기준값만)
+#   · 가격 : 무조정 OHLC — TQ200 과 같은 신선도·구멍 검사. 고가·저가가 필요해 종가 백업 보충은 쓰지 않는다
+def parse_ibs_config(user: dict) -> dict:
+    """users 행에서 ibs_config JSON 파싱. 실패/미설정이면 {}."""
+    raw = str(user.get("ibs_config", "")).strip()
+    if not raw:
+        return {}
+    try:
+        cfg = json.loads(raw)
+        return cfg if isinstance(cfg, dict) else {}
+    except Exception:
+        return {}
+
+
+def calc_ibs_order(acct_name: str, acct: dict) -> dict:
+    """한 계좌의 장 시작 전 기준값 메시지. 반환 dict: text · pre · ticker · next_day."""
+    from ibs_engine import account_model, build_order_text, ibs_of, plan_today
+    ticker = str(acct.get("ticker", "SOXL")).strip().upper() or "SOXL"
+    df = tq200_fetch_ohlc(ticker, adjusted=False, cols=("Open", "High", "Low", "Close"))
+    next_day = tq200_next_trading_day(pd.Timestamp(df.index[-1]).date())
+    try:
+        if pd.Timestamp(str(acct.get("os_start"))).date() > next_day:
+            return dict(skip=f"시작일({acct.get('os_start')}) 전", ticker=ticker, next_day=next_day)
+    except Exception:
+        pass
+    m = account_model(df, acct)
+    pre = plan_today(m["state"], m["P"])
+    prev_ibs = float(ibs_of(df["High"].values[-1:], df["Low"].values[-1:], df["Close"].values[-1:])[0])
+    text = build_order_text(acct_name, ticker, next_day, pre, m["P"], None, state=m["state"], prev_ibs=prev_ibs)
+    return dict(text=text, pre=pre, ticker=ticker, next_day=next_day)
+
+
 # ══════════════════════════════════════════════════════════════
 #   · 설정 : users 시트의 dstq_config JSON
 #       {"accounts": {계좌명: {ticker, os_start, os_capital, params, capital_adj_history, gs_sheet}},
@@ -3584,6 +3621,39 @@ def main():
                 print(f"  ⏭️  {username} [듀얼스나이퍼TQ]: 미설정 → 건너뜀")
                 skip_count += 1
 
+            # ── 6.97 IBS 매매 발송 (매일 · 계좌별 — 장 시작 전 기준값) ──
+            ib_cfg = parse_ibs_config(user)
+            ib_chat_id = str(ib_cfg.get("tg_chat_id", "")).strip()
+            ib_token   = str(ib_cfg.get("tg_token",   "")).strip()
+            ib_accounts = ib_cfg.get("accounts", {})
+            ib_accounts = ib_accounts if isinstance(ib_accounts, dict) else {}
+            ib_auto = ib_cfg.get("tg_auto", True) not in (False, 0, "0", "false", "False", "")
+
+            if not ds_only and ib_chat_id and ib_token and ib_accounts and ib_auto:
+                print(f"  👤 {username} [IBS]: {list(ib_accounts.keys())} 처리 중...")
+                for _ib_name, _ib_acct in ib_accounts.items():
+                    _label = f"IBS/{_ib_name}"
+                    try:
+                        _ib = calc_ibs_order(_ib_name, _ib_acct if isinstance(_ib_acct, dict) else {})
+                    except Exception as e:
+                        print(f"    ❌ [{_label}] 계산 오류 → {e}")
+                        fail_count += 1
+                        user_warnings.append(f"[{_label}] ❌ 기준값 미발송: {e}")
+                        continue
+                    if _ib.get("skip"):
+                        print(f"    ⏭️  [{_label}] {_ib['skip']} → 발송 안 함")
+                        continue
+                    ok, resp = send_telegram(ib_chat_id, ib_token, _ib["text"], parse_mode="HTML")
+                    if ok:
+                        print(f"    ✅ [{_label}] {_ib['ticker']} 기준값 발송 성공")
+                        ok_count += 1
+                    else:
+                        print(f"    ❌ [{_label}] 발송 실패 → {resp}")
+                        fail_count += 1
+            else:
+                print(f"  ⏭️  {username} [IBS]: 미설정 → 건너뜀")
+                skip_count += 1
+
             # ── 7. 이상치 알림 (유저 본인에게 발송) ─────────────────
             if user_warnings:
                 # 텔레그램 채널: 등록된 전략 중 하나 선택
@@ -3598,6 +3668,7 @@ def main():
                     (ms_chat_id, ms_token),
                     (tq_chat_id, tq_token),
                     (dq_chat_id, dq_token),
+                    (ib_chat_id, ib_token),
                 ]
                 _alert_chat_id = ""
                 _alert_token = ""

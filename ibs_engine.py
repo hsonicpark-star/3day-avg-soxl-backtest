@@ -337,3 +337,89 @@ def yearly_returns(log: pd.DataFrame, capital: float) -> pd.DataFrame:
     br = pe.pct_change() * 100
     br.iloc[0] = (pe.iloc[0] / px.iloc[0] - 1) * 100
     return pd.DataFrame({"연도": ye.index, "수익률(%)": r.values, "연중 낙폭(%)": dd.values, "보유 수익률(%)": br.values})
+
+
+# ══════════════════════════════════════════════
+# 계좌 단위 계산 · 텔레그램 문구 (웹 · 12시 자동 발송 공용)
+# ══════════════════════════════════════════════
+def px_floor(v) -> float:
+    """매수 주문가: 센트 내림 (야후 가격의 부동소수 꼬리는 먼저 정리)."""
+    return float(np.floor(round(float(v), 4) * 100 + 1e-6) / 100)
+
+
+def px_ceil(v) -> float:
+    """매도 주문가: 센트 올림."""
+    return float(np.ceil(round(float(v), 4) * 100 - 1e-6) / 100)
+
+
+def account_model(df: pd.DataFrame, acct: dict) -> dict:
+    """계좌 설정(os_start · os_capital · capital_adj_history · params) → 모델 결과.
+
+    반환: log · trades · state(다음 거래일 주문 전 상태) · P(엔진 파라미터) · fresh(아직 매매 내역 없음).
+    아직 반영 안 된(주문일 이후 날짜) 자본 조정은 다음 주문 전 상태에 미리 더한다."""
+    P = {k: (acct.get("params") or {}).get(k, v) for k, v in DEFAULTS.items()}
+    cap = float(acct.get("os_capital", 10000.0) or 10000.0)
+    adj = []
+    for it in acct.get("capital_adj_history") or []:
+        try:
+            adj.append((str(pd.Timestamp(it.get("날짜")).date()), float(it.get("조정금액", 0))))
+        except Exception:
+            continue
+    r = run_backtest(df, P, cap, start=str(acct.get("os_start")), adj=adj)
+    state, fresh = r["state"], False
+    if not len(r["log"]):                                   # 시작일이 아직 오지 않음
+        fresh = True
+        state = dict(cash=cap + sum(a for _, a in adj), shares=0, cost=0.0, cyc=cap, cum_realized=0.0,
+                     pending_flow=0.0, pend=0.0, days=0, last_date=df.index[-1],
+                     lo_point=float(df["Close"].iloc[-int(P["lo_n"]):].min()),
+                     hi_point=float(df["Close"].iloc[-int(P["hi_n"]):].max()),
+                     last_close=float(df["Close"].iloc[-1]))
+    elif state.get("pending_flow"):
+        state = dict(state, cash=state["cash"] + state["pending_flow"],
+                     cyc=max(state["cyc"] + state["pending_flow"], 0.0))
+    return dict(log=r["log"], trades=r["trades"], state=state, P=P, fresh=fresh, capital=cap)
+
+
+def build_order_text(name: str, ticker: str, order_day, pre: dict, P: dict, pl: dict = None,
+                     state: dict = None, prev_ibs: float = None) -> str:
+    """텔레그램(HTML) 문구. pl 이 없으면 장 시작 전 기준값, 있으면 마감 직전 최종 주문까지."""
+    L = [f"🕯️ <b>IBS 매매 — {name} ({ticker})</b>", f"주문일 {order_day}"]
+    if state is not None:
+        tail = f" · IBS {prev_ibs:.2f}" if prev_ibs is not None else ""
+        L.append(f"전일 종가 ${state['last_close']:,.2f}{tail}")
+    L += ["", "<b>📌 오늘의 기준값</b>",
+          f"저점 POINT <b>${pre['lo_point']:,.2f}</b> · 고점 POINT <b>${pre['hi_point']:,.2f}</b>",
+          f"회당 매수 예산 ${pre['budget']:,.0f}",
+          f"매도 수량 {pre['sell_qty']:,}주 (보유의 {pre['sell_ratio'] * 100:.0f}% · 진행률 {pre['progress'] * 100:.0f}%)",
+          "", "<b>📐 마감 10~15분 전 계산</b>",
+          f"매수가 = MAX(저가 + {P['buy_ibs'] * 100:g}% × (고가−저가), {pre['lo_point']:,.2f})",
+          f"매도가 = MIN(저가 + {P['sell_ibs'] * 100:g}% × (고가−저가), {pre['hi_point']:,.2f})"]
+    if pl and pl.get("buy_px"):
+        L += ["", f"<b>🕓 마감 직전 주문</b> (고가 ${pl['high']:,.2f} · 저가 ${pl['low']:,.2f})"]
+        if pl.get("buy_qty"):
+            L.append(f"🔴 매수 LOC ${px_floor(pl['buy_px']):,.2f} × {pl['buy_qty']:,}주")
+        if pl.get("sell_qty"):
+            L.append(f"🔵 매도 LOC ${px_ceil(pl['sell_px']):,.2f} × {pl['sell_qty']:,}주")
+        if not pl.get("buy_qty") and not pl.get("sell_qty"):
+            L.append("주문 없음")
+    else:
+        L += ["", "<b>🌅 미리 걸어 둘 기본 주문</b> (마감 직전에 위 식으로 정정)"]
+        n = 0
+        if pre["budget"] > 0:
+            q = int(pre["budget"] / (pre["lo_point"] * (1 + P["fee"])))
+            L.append(f"🔴 매수 LOC ${px_floor(pre['lo_point']):,.2f} × {q:,}주")
+            n += 1
+        if pre["sell_qty"] > 0:
+            L.append(f"🔵 매도 LOC ${px_ceil(pre['hi_point']):,.2f} × {pre['sell_qty']:,}주")
+            n += 1
+        if not n:
+            L.append("주문 없음 (보유 없음 · 예수금 없음)")
+    L += ["", "<b>💼 계좌 (모델)</b>"]
+    if state is not None and pre["shares"] > 0 and state.get("cost"):
+        avg = state["cost"] / state["shares"] if state["shares"] else 0.0
+        L.append(f"보유 {pre['shares']:,}주" + (f" · 평단 ${avg:,.2f}" if avg else ""))
+    else:
+        L.append(f"보유 {pre['shares']:,}주")
+    L.append(f"예수금 ${pre['cash']:,.0f}"
+             + (f" · 총자산 ${pre['cash'] + pre['shares'] * state['last_close']:,.0f}" if state is not None else ""))
+    return "\n".join(L)
