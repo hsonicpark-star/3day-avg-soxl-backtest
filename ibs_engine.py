@@ -184,3 +184,141 @@ def load_ohlc(ticker, start="2009-01-01"):
     if now < now.replace(hour=16, minute=30, second=0, microsecond=0):
         d = d[d.index.normalize() < pd.Timestamp(now.date())]
     return d
+
+
+# ══════════════════════════════════════════════════════════════
+# 웹 앱용 — 고점저점형 상세 백테스트 · 오늘 주문 계산
+# ══════════════════════════════════════════════════════════════
+DEFAULTS = dict(lo_n=3, hi_n=3, split=5, min_sell=0.5, buy_ibs=0.15, sell_ibs=0.80, renew=10,
+                fee=0.00023, sec=0.0000278)
+# 원본 성과표 값 (저점 2 · 고점 5) — 원본 대조는 이 값 + 수수료 0 으로
+SHEET_PARAMS = dict(lo_n=2, hi_n=5, split=5, min_sell=0.5, buy_ibs=0.15, sell_ibs=0.80, renew=10,
+                    fee=0.0, sec=0.0)
+PRESETS = {
+    "🎯 기준선 (3·3·5분할)": dict(lo_n=3, hi_n=3, split=5, min_sell=0.5, buy_ibs=0.15, sell_ibs=0.80, renew=10),
+    "🔥 4분할 (수익 ↑ · 낙폭 ↑)": dict(lo_n=3, hi_n=3, split=4, min_sell=0.5, buy_ibs=0.15, sell_ibs=0.80, renew=10),
+    "🛡️ 8분할 (수익 ↓ · 낙폭 ↓)": dict(lo_n=3, hi_n=3, split=8, min_sell=0.5, buy_ibs=0.15, sell_ibs=0.80, renew=10),
+    "📜 원본값 (저점 2 · 고점 5)": dict(lo_n=2, hi_n=5, split=5, min_sell=0.5, buy_ibs=0.15, sell_ibs=0.80, renew=10),
+}
+
+
+def _hlp(params: dict) -> HLParams:
+    d = dict(DEFAULTS)
+    d.update({k: v for k, v in (params or {}).items() if k in DEFAULTS and v is not None})
+    return HLParams(lo_n=int(d["lo_n"]), hi_n=int(d["hi_n"]), split=int(d["split"]), min_sell=float(d["min_sell"]),
+                    buy_ibs=float(d["buy_ibs"]), sell_ibs=float(d["sell_ibs"]), renew=int(d["renew"]),
+                    fee=float(d["fee"]), sec=float(d["sec"]))
+
+
+def sell_ratio(cash, cyc, min_sell):
+    """매도 비율 = 최소매도율 + 진행률 × (1 − 최소매도율) · 진행률 = 1 − 잔여 예수금 ÷ 사이클 투자금."""
+    remain = max(min(cash, cyc), 0.0)
+    prog = min(max(1 - remain / cyc, 0.0), 1.0) if cyc > 0 else 1.0
+    return min_sell + prog * (1 - min_sell), prog
+
+
+def run_backtest(df: pd.DataFrame, params: dict, capital: float = 10000.0, start=None, end=None) -> dict:
+    """고점저점형 상세 백테스트. df: 무조정 OHLC (High·Low·Close, DatetimeIndex).
+
+    반환 dict: log(일별) · trades(체결) · state(마지막 종가 이후 상태 — 다음 거래일 주문 계산용).
+    run_hl() 과 같은 규칙 (총자산 일치)."""
+    p = _hlp(params)
+    d = df if end is None else df[df.index <= pd.Timestamp(end)]
+    H, L, C = d["High"].to_numpy(float), d["Low"].to_numpy(float), d["Close"].to_numpy(float)
+    idx = d.index
+    s0 = int(idx.searchsorted(pd.Timestamp(start))) if start is not None else 0
+    s0 = max(s0, 0)
+    bpx_a, spx_a = hl_prices(H, L, C, p)
+    ibs = ibs_of(H, L, C)
+    cash, sh, cost, cyc, pend = float(capital), 0, 0.0, float(capital), 0.0
+    rows, trades = [], []
+    for i in range(s0, len(C)):
+        if (i - s0) % p.renew == 0 and i > s0:
+            cyc += pend
+            pend = 0.0
+        c, bpx, spx = C[i], bpx_a[i], spx_a[i]
+        ratio, prog = sell_ratio(cash, cyc, p.min_sell)
+        remain = max(min(cash, cyc), 0.0)
+        bq = sq = 0
+        pnl = 0.0
+        if sh > 0 and c >= spx:
+            sq = min(sh, max(int(sh * ratio + 1e-9), 1))
+            got = sq * c * (1 - p.fee - p.sec)
+            part = cost * sq / sh
+            pnl = got - part
+            pend += pnl
+            cash += got
+            cost -= part
+            sh -= sq
+            trades.append((idx[i], "매도", sq, c, got, pnl, ratio * 100))
+        if c <= bpx and remain > 0:
+            amt = min(cyc / p.split, remain)
+            bq = int(amt / (bpx * (1 + p.fee))) if bpx > 0 else 0
+            if bq >= 1:
+                pay = bq * c * (1 + p.fee)
+                cash -= pay
+                cost += pay
+                sh += bq
+                trades.append((idx[i], "매수", bq, c, pay, 0.0, np.nan))
+            else:
+                bq = 0
+        rows.append((idx[i], H[i], L[i], c, ibs[i], bpx, spx, bq, sq, sh, (cost / sh if sh else np.nan),
+                     cash, sh * c, cash + sh * c, cyc, prog * 100, pnl))
+    log = pd.DataFrame(rows, columns=["날짜", "고가", "저가", "종가", "IBS", "매수주문가", "매도주문가", "매수수량", "매도수량",
+                                      "보유수량", "평단", "예수금", "평가금", "총자산", "투자금", "진행률", "실현손익"])
+    tr = pd.DataFrame(trades, columns=["날짜", "구분", "수량", "가격", "금액", "실현손익", "매도비율"])
+    n_done = len(C) - s0
+    renew_next = n_done % p.renew == 0 and n_done > 0        # 다음 거래일이 갱신일인가
+    state = dict(cash=cash, shares=int(sh), cost=cost, cyc=cyc + (pend if renew_next else 0.0),
+                 pend=0.0 if renew_next else pend, days=n_done,
+                 last_date=idx[-1] if len(idx) else None,
+                 lo_point=float(C[-p.lo_n:].min()) if len(C) >= p.lo_n else np.nan,
+                 hi_point=float(C[-p.hi_n:].max()) if len(C) >= p.hi_n else np.nan,
+                 last_close=float(C[-1]) if len(C) else np.nan)
+    return dict(log=log, trades=tr, state=state)
+
+
+def plan_today(state: dict, params: dict, high: float = None, low: float = None,
+               shares: int = None, cash: float = None) -> dict:
+    """다음 거래일 주문 계획. high·low(마감 직전 당일 고가·저가)를 주면 최종 주문가까지 계산.
+
+    shares·cash 를 주면 모델 대신 실제 보유 수량·예수금으로 계산한다."""
+    p = _hlp(params)
+    sh = int(state["shares"] if shares is None else shares)
+    ca = float(state["cash"] if cash is None else cash)
+    cyc = float(state["cyc"])
+    ratio, prog = sell_ratio(ca, cyc, p.min_sell)
+    remain = max(min(ca, cyc), 0.0)
+    budget = min(cyc / p.split, remain)
+    out = dict(lo_point=state["lo_point"], hi_point=state["hi_point"], budget=budget, sell_ratio=ratio, progress=prog,
+               sell_qty=(min(sh, max(int(sh * ratio + 1e-9), 1)) if sh > 0 else 0), shares=sh, cash=ca, cyc=cyc,
+               buy_ibs_px=None, sell_ibs_px=None, buy_px=None, sell_px=None, buy_qty=None)
+    if high is not None and low is not None and high >= low > 0:
+        rng = high - low
+        out["buy_ibs_px"] = low + p.buy_ibs * rng
+        out["sell_ibs_px"] = low + p.sell_ibs * rng
+        out["buy_px"] = max(out["buy_ibs_px"], state["lo_point"])
+        out["sell_px"] = min(out["sell_ibs_px"], state["hi_point"])
+        out["buy_qty"] = int(budget / (out["buy_px"] * (1 + p.fee))) if budget > 0 else 0
+    return out
+
+
+def compute_stats(log: pd.DataFrame, capital: float) -> dict:
+    eq = log["총자산"].to_numpy(float)
+    idx = pd.DatetimeIndex(log["날짜"])
+    cagr, mdd, cal = metrics(eq, idx, capital)
+    return dict(CAGR=cagr * 100, MDD=mdd * 100, Calmar=cal, 최종자산=eq[-1], 수익률=(eq[-1] / capital - 1) * 100)
+
+
+def yearly_returns(log: pd.DataFrame, capital: float) -> pd.DataFrame:
+    """연도별 수익률(전년 말 대비) · 연중 최대 낙폭."""
+    s = pd.Series(log["총자산"].to_numpy(float), index=pd.DatetimeIndex(log["날짜"]))
+    ye = s.groupby(s.index.year).last()
+    r = ye.pct_change() * 100
+    r.iloc[0] = (ye.iloc[0] / capital - 1) * 100
+    dd = (s / np.maximum(s.cummax(), capital) - 1).groupby(s.index.year).min() * 100
+    px = pd.Series(log["종가"].to_numpy(float), index=s.index)
+    pe = px.groupby(px.index.year).last()
+    br = pe.pct_change() * 100
+    br.iloc[0] = (pe.iloc[0] / px.iloc[0] - 1) * 100
+    return pd.DataFrame({"연도": ye.index, "수익률(%)": r.values, "연중 낙폭(%)": dd.values, "보유 수익률(%)": br.values})
