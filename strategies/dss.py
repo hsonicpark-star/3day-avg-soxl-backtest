@@ -44,7 +44,7 @@ from dss_engine import (
     run_backtest, run_backtest_fast, DSSParams,
     next_us_trading_days,
     parse_tier_weights, order_buy_plan, vol_regime_for, regime_params, regime_active,
-    vol_regime_table, load_regime_prices,
+    vol_regime_table, load_regime_prices, dip_for, dip_active,
 )
 
 from common.config import _IS_CLOUD, _CONFIG, load_config, save_config, \
@@ -535,6 +535,14 @@ def get_mode_series(_qqq_hash):
 # 사이드바 (Sigma와 동일 패턴: 자체 사이드바)
 # ──────────────────────────────────────────────
 
+# 골짜기 증액 — 값은 한 곳 (계좌 키 dip / dip_from)
+_DIP_N, _DIP_MULT = 4, 1.5
+_DIP_LABEL = f"🏞️ 골짜기 증액 — 4일 종가 비교가 모두 하락인 날 매수 ×{_DIP_MULT:g}"
+_DIP_HELP = ("최근 4거래일 각각의 종가가 그 4거래일 전 종가보다 모두 낮으면(전일 종가까지로 판정) "
+             f"그날 신규 매수 수량을 {_DIP_MULT:g}배로 늘립니다. 티어는 1칸 그대로이고 예수금 한도는 그대로 적용됩니다. "
+             "변동성 레짐(V)과 함께 쓸 때만 검증됐습니다.")
+
+
 def render_sidebar():
     """DSS 사이드바 렌더링. params dict 반환."""
     st.sidebar.markdown("### 🔄 공통 설정")
@@ -569,6 +577,7 @@ def render_sidebar():
         ag_w = st.text_input("공세(AG) 비중", value="", key="dss_ag_w")
     vreg = st.sidebar.checkbox("🌋 변동성 레짐(V) 적용", value=False, key="dss_vreg",
                                help="SOXX 변동성 위험 레짐 달에 12분할 · 공세모드 신규 매수 보유 5일")
+    dip = st.sidebar.checkbox(_DIP_LABEL, value=False, key="dss_dip", help=_DIP_HELP)
 
     dc1, dc2 = st.sidebar.columns(2)
     start_date = dc1.date_input("투자시작일", value=pd.Timestamp("2010-03-12"), key="dss_start")
@@ -579,6 +588,7 @@ def render_sidebar():
         "ag_div": ag_div, "ag_hold": ag_hold, "ag_buy": ag_buy, "ag_sell": ag_sell,
         "pcr": pcr, "lcr": lcr, "renewal_period": renewal_period,
         "sf_w": _w_str(sf_w), "ag_w": _w_str(ag_w), "vreg": "1" if vreg else "",
+        "dip": "1" if dip else "",
         "initial_capital": initial_capital, "fee_rate": fee_rate,
         "start_date": start_date, "end_date": end_date,
         "bt_ticker": "SOXL",
@@ -1324,6 +1334,21 @@ def render_optimization_tab(params):
 # ══════════════════════════════════════════════
 
 
+def _dip_state(next_date, os_params, last_date):
+    """골짜기 증액 (켜짐, 오늘 주문에 적용, 적용 대기 시작일). 판정은 엔진 dip_for 한 곳."""
+    on = int(getattr(os_params, "dip_n", 0) or 0) > 0
+    if not on:
+        return False, False, ""
+    if not dip_active(next_date, os_params):
+        return True, False, str(os_params.dip_from)
+    try:
+        _c = get_soxl_data()["Close"].astype(float)
+        _c = _c[_c.index <= pd.Timestamp(last_date)]
+        return True, bool(dip_for(next_date, os_params, _c)), ""
+    except Exception:
+        return True, False, ""
+
+
 def _build_os_result_from_backtest(bt_df, os_params, os_capital, qqq,
                                     adj_history=None):
     """백테스트 결과 DataFrame → 주문표 표시용 result dict.
@@ -1391,6 +1416,7 @@ def _build_os_result_from_backtest(bt_df, os_params, os_capital, qqq,
     os_params = regime_params(os_params, _vreg_state)
     _vreg_pending = (os_params.vol_regime_from
                      if _vreg_on and not regime_active(_next_date, os_params) else "")
+    _dip_on, _dip_today, _dip_pending = _dip_state(_next_date, os_params, last_date)
 
     if last_mode == "AG":
         cur_divisions = os_params.ag_divisions
@@ -1425,7 +1451,7 @@ def _build_os_result_from_backtest(bt_df, os_params, os_capital, qqq,
     next_buy_order = math.floor(prev_close * (1 + cur_buy_pct) * 100) / 100
     # 티어 비중 반영 (균등이면 기존과 동일: 투자금/분할수)
     buy_qty_est, seed_per_trade = order_buy_plan(
-        os_params, last_mode, capital, n_pos, next_buy_order, cash=cash)
+        os_params, last_mode, capital, n_pos, next_buy_order, cash=cash, dip=_dip_today)
 
     weekly_rsi_df = build_weekly_rsi_series(qqq)
     latest_rsi_row = weekly_rsi_df.iloc[-1] if len(weekly_rsi_df) > 0 else None
@@ -1460,6 +1486,8 @@ def _build_os_result_from_backtest(bt_df, os_params, os_capital, qqq,
         "vol_regime_on": _vreg_on,
         "vol_regime": _vreg_state,
         "vol_regime_pending": _vreg_pending,
+        "dip_on": _dip_on, "dip_today": _dip_today, "dip_pending": _dip_pending,
+        "dip_mult": float(os_params.dip_mult),
     }
 
 
@@ -1505,6 +1533,7 @@ def _build_os_result_fallback(os_params, os_capital, adj_history=None):
     os_params = regime_params(os_params, _vreg_state)
     _vreg_pending = (os_params.vol_regime_from
                      if _vreg_on and not regime_active(_next_date, os_params) else "")
+    _dip_on, _dip_today, _dip_pending = _dip_state(_next_date, os_params, last_date)
 
     if last_mode == "AG":
         cur_divisions = os_params.ag_divisions
@@ -1532,7 +1561,7 @@ def _build_os_result_fallback(os_params, os_capital, adj_history=None):
     next_buy_order = math.floor(prev_close * (1 + cur_buy_pct) * 100) / 100
     # 티어 비중 반영 (균등이면 기존과 동일: 투자금/분할수)
     buy_qty_est, seed_per_trade = order_buy_plan(
-        os_params, last_mode, capital, 0, next_buy_order, cash=capital)
+        os_params, last_mode, capital, 0, next_buy_order, cash=capital, dip=_dip_today)
 
     weekly_rsi_df = build_weekly_rsi_series(qqq)
     latest_rsi_row = weekly_rsi_df.iloc[-1] if len(weekly_rsi_df) > 0 else None
@@ -1567,6 +1596,8 @@ def _build_os_result_fallback(os_params, os_capital, adj_history=None):
         "vol_regime_on": _vreg_on,
         "vol_regime": _vreg_state,
         "vol_regime_pending": _vreg_pending,
+        "dip_on": _dip_on, "dip_today": _dip_today, "dip_pending": _dip_pending,
+        "dip_mult": float(os_params.dip_mult),
     }
 
 
@@ -1587,26 +1618,6 @@ _DSS_PRESETS = [
      "ag_div": 7, "ag_hold": 6, "ag_buy": 2.9, "ag_sell": 6.5,
      "pcr": 65, "lcr": 20, "renewal_period": 12, "fee_rate": 0.04,
      "help": "sonic형 (2010~ 풀히스토리 최적화)\nCAGR 61.9% | MDD -39.6% | Calmar 1.563\n전 기간 강건"},
-    # ── W 프리셋: 티어별 매수 비중 (2026-10 최적화, 비중 0 = 보초병 1주) ──
-    # 수치는 엔진 v2(티어 = 장 시작 보유수+1, 주문표와 동일) 기준. 검증: verify_dss_presets_v2.py
-    {"label": "🎯 보초형W", "sf_div": 8, "sf_hold": 38, "sf_buy": 3.3, "sf_sell": 1.8,
-     "ag_div": 8, "ag_hold": 8, "ag_buy": 3.15, "ag_sell": 3.75,
-     "pcr": 75, "lcr": 20, "renewal_period": 10, "fee_rate": 0.04,
-     "sf_w": "0,4,1.25,1.25,1.25,1.25,1.25,1", "ag_w": "0,4,1.25,1.25,1.25,1.25,1.25,1",
-     "help": "보초형W — 공격형 + 1티어 보초병·2티어 집중(36%)\n"
-             "16년 CAGR 75.3% | MDD -46.1% | Calmar 1.63\n워크포워드 양방향·봉인구간 통과"},
-    {"label": "🎭 양면형W", "sf_div": 8, "sf_hold": 38, "sf_buy": 3.3, "sf_sell": 1.8,
-     "ag_div": 7, "ag_hold": 8, "ag_buy": 3.15, "ag_sell": 3.75,
-     "pcr": 75, "lcr": 20, "renewal_period": 10, "fee_rate": 0.04,
-     "sf_w": "0,2.5,1,1.188,1.375,1.562,1.75,0.5", "ag_w": "0,4.75,0.25,0.417,0.583,0.75,2.25",
-     "help": "양면형W — 공격형 + 모드별 비중 (안전: 사다리, 공세: 2티어 53% 집중)\n"
-             "16년 CAGR 75.5% | MDD -47.5% | Calmar 1.59\n반기·봉인구간 성과 W 중 최고, 흔들기 최상"},
-    {"label": "🧱 철벽형W", "sf_div": 8, "sf_hold": 42, "sf_buy": 2.8, "sf_sell": 1.9,
-     "ag_div": 7, "ag_hold": 6, "ag_buy": 3.55, "ag_sell": 4.9,
-     "pcr": 65, "lcr": 20, "renewal_period": 17, "fee_rate": 0.04,
-     "sf_w": "0,3.5,1.5,1.562,1.625,1.688,1.75,0.5", "ag_w": "0,4,0.5,0.667,0.833,1,2.5",
-     "help": "철벽형W — 저MDD (2010~2023만으로 탐색, 2024~ 봉인구간 검증 통과)\n"
-             "16년 CAGR 60.3% | MDD -37.0% | Calmar 1.63"},
     # ── V 프리셋: 공격형 + SOXX 변동성 위험 레짐 달 12분할 · 공세 보유 5일 (2026-11) ──
     # 검증: reports/dss_vol_regime_*_2026-11.py (위험 기준 60/70/80%·반기·봉인구간)
     {"label": "🌋 공격형V", "sf_div": 7, "sf_hold": 38, "sf_buy": 3.3, "sf_sell": 1.8,
@@ -1636,7 +1647,7 @@ _DSS_PARAM_KEYS = ["sf_div","sf_hold","sf_buy","sf_sell",
 # 티어 비중 (쉼표 문자열, 빈 값 = 균등) — 숫자 키와 별도 취급
 _DSS_W_KEYS = ["sf_w", "ag_w"]
 # 변동성 레짐(V) 사용 여부 ("1" = 사용, 빈 값 = 미사용)
-_DSS_V_KEYS = ["vreg"]
+_DSS_V_KEYS = ["vreg", "dip"]
 _DSS_ALL_KEYS = _DSS_PARAM_KEYS + _DSS_W_KEYS + _DSS_V_KEYS
 
 
@@ -1655,7 +1666,9 @@ def _w_kwargs(d) -> dict:
     return {"sf_tier_weights": parse_tier_weights(d.get("sf_w", "")),
             "ag_tier_weights": parse_tier_weights(d.get("ag_w", "")),
             "vol_regime": _vreg(d.get("vreg", "")),
-            "vol_regime_from": str(d.get("vreg_from", "") or "").strip()}
+            "vol_regime_from": str(d.get("vreg_from", "") or "").strip(),
+            "dip_n": _DIP_N if _vreg(d.get("dip", "")) else 0, "dip_mult": _DIP_MULT,
+            "dip_from": str(d.get("dip_from", "") or "").strip()}
 
 
 def _to_date_or_none(v):
@@ -1700,6 +1713,19 @@ def _regime_note(os_result) -> str:
                 f"(1회시드 = 투자금÷{os_result.get('cur_divisions')}) · 신규 매수 보유 {os_result.get('cur_max_hold')}일")
     return f"🌋 이번 달 변동성 레짐: {ic} {lb} → 기본 규칙"
 
+def _dip_note(os_result) -> str:
+    """주문표 골짜기 증액 안내 한 줄 (미사용이면 빈 문자열)."""
+    if not os_result.get("dip_on"):
+        return ""
+    if os_result.get("dip_pending"):
+        return f"🏞️ 골짜기 증액: {os_result['dip_pending']}부터 적용 — 그 전까지는 기본 수량"
+    m = os_result.get("dip_mult", _DIP_MULT)
+    if os_result.get("dip_today"):
+        return (f"🏞️ 골짜기 신호 — 최근 4거래일 종가가 모두 4거래일 전보다 낮음 → "
+                f"오늘 매수 수량 ×{m:g} (예수금 한도 내)")
+    return "🏞️ 골짜기 증액: 오늘은 신호 없음 → 기본 수량"
+
+
 _DSS_DEFAULT_PARAMS = _DSS_PRESETS[2]  # 안정형을 기본값으로
 
 
@@ -1725,6 +1751,8 @@ def _render_dss_account(acct_name, acct_data, cfg, p, idx):
     cur_ag_w    = _w_str(_ap.get("ag_w", ""))
     cur_vreg    = _vreg(_ap.get("vreg", ""))
     cur_vreg_from = str(_ap.get("vreg_from", "") or "").strip()
+    cur_dip     = _vreg(_ap.get("dip", ""))
+    cur_dip_from = str(_ap.get("dip_from", "") or "").strip()
 
     # ── 파라미터 테이블 ──
     # 현재 파라미터가 프리셋과 일치하면 배지로 표시 (어떤 프리셋인지 한눈에)
@@ -1804,6 +1832,11 @@ def _render_dss_account(acct_name, acct_data, cfg, p, idx):
                        + (f" (**{cur_vreg_from}부터**, 그 전은 기본 규칙)" if cur_vreg_from else "")
                        + " — SOXX 위험 레짐 달: 12분할(투자금÷12) · "
                        "공세모드 신규 매수 보유 5일 · 위험 달이 끝나면 원래 분할수로 복귀")
+        if cur_dip:
+            st.caption(f"🏞️ 골짜기 증액 적용"
+                       + (f" (**{cur_dip_from}부터**, 그 전은 기본 수량)" if cur_dip_from else "")
+                       + f" — 최근 4거래일 종가가 모두 4거래일 전보다 낮은 날 매수 수량 ×{_DIP_MULT:g} "
+                       "(티어 1칸 그대로 · 예수금 한도 내)")
 
         # ── 파라미터 수정 (프리셋 + 에디터 + 저장) ──
         with st.expander("✏️ 파라미터 수정"):
@@ -1830,6 +1863,8 @@ def _render_dss_account(acct_name, acct_data, cfg, p, idx):
                 "sf_w": cur_sf_w, "ag_w": cur_ag_w,
                 "vreg": cur_vreg,
                 "vreg_from": _to_date_or_none(cur_vreg_from),
+                "dip": cur_dip,
+                "dip_from": _to_date_or_none(cur_dip_from),
             }
             for _k, _v in _edit_defaults.items():
                 _skey = f"dss_{sfx}_edit_{_k}"
@@ -1873,6 +1908,14 @@ def _render_dss_account(acct_name, acct_data, cfg, p, idx):
                                  "세션은 피해서 그다음 거래일로 지정하세요. 비우면 계좌 시작일부터. "
                                  "V를 새로 켜고 비워두면 다음 주문일의 다음 거래일로 자동 입력됩니다.")
 
+            _dc1, _dc2 = st.columns([3, 2])
+            _dc1.checkbox(_DIP_LABEL, key=f"dss_{sfx}_edit_dip", help=_DIP_HELP)
+            _dc2.date_input("골짜기 증액 시작일 (미국 거래일)", key=f"dss_{sfx}_edit_dip_from",
+                            format="YYYY/MM/DD",
+                            help="이 날짜(미국장 세션)의 주문부터 적용. 그 전은 기본 수량으로 계산해 "
+                                 "보유 내역이 실계좌와 그대로 유지됩니다. 비우면 계좌 시작일부터. "
+                                 "매매 중인 계좌에서 새로 켜고 비워두면 다음 주문일의 다음 거래일로 자동 입력됩니다.")
+
             if st.button("💾 파라미터 저장", type="primary", key=f"dss_{sfx}_save_params",
                          use_container_width=True):
                 _new_params = {}
@@ -1907,6 +1950,21 @@ def _render_dss_account(acct_name, acct_data, cfg, p, idx):
                         st.warning(f"V 적용 시작일 형식 오류('{_vf}') → 다음 주문일로 저장")
                         _vf = _next_order_date()
                 _new_params["vreg_from"] = _vf
+                _new_params["dip"] = "1" if _new_params.get("dip") else ""
+                _dfm = _new_params.get("dip_from")
+                _dfm = str(pd.Timestamp(_dfm).date()) if _dfm else ""
+                if _new_params["dip"] and not _new_params["vreg"]:
+                    st.warning("골짜기 증액은 변동성 레짐(V)과 함께 쓸 때만 검증됐습니다 → 끈 채로 저장합니다.")
+                    _new_params["dip"] = ""
+                if not _new_params["dip"]:
+                    _dfm = ""
+                elif (not cur_dip and not _dfm
+                      and str(acct_data.get("os_start", "")) < _next_order_date()):
+                    # 매매 중인 계좌에 새로 켬 → 다음 주문일 이후부터 (과거 수량 재계산 방지)
+                    _dfm = _after_next_order_date()
+                    st.info(f"🏞️ 골짜기 증액 시작일을 {_dfm} 로 설정했습니다 — "
+                            f"그 전 매매 내역은 기존 수량 그대로 유지됩니다.")
+                _new_params["dip_from"] = _dfm
                 acct_data["params"] = _new_params
                 cfg["accounts"][acct_name] = acct_data
                 _save_dss_config(cfg)
@@ -2184,7 +2242,8 @@ def _render_dss_account(acct_name, acct_data, cfg, p, idx):
                 renewal_period=cur_renew,
                 pcr=cur_pcr / 100, lcr=cur_lcr / 100,
                 **_w_kwargs({"sf_w": cur_sf_w, "ag_w": cur_ag_w,
-                             "vreg": "1" if cur_vreg else "", "vreg_from": cur_vreg_from}),
+                             "vreg": "1" if cur_vreg else "", "vreg_from": cur_vreg_from,
+                             "dip": "1" if cur_dip else "", "dip_from": cur_dip_from}),
             )
 
             today_str = pd.Timestamp.today().strftime("%Y-%m-%d")
@@ -2230,6 +2289,9 @@ def _render_dss_account(acct_name, acct_data, cfg, p, idx):
         _rn = _regime_note(_os)
         if _rn:
             (st.warning if _os.get("vol_regime") == "위험" else st.info)(_rn)
+        _dn = _dip_note(_os)
+        if _dn:
+            (st.success if _os.get("dip_today") else st.caption)(_dn)
 
         # ── 모드 & 현황 카드 ──
         _rsi_val = f"{_os['latest_rsi']:.2f}" if _os['latest_rsi'] else "-"
@@ -3557,6 +3619,8 @@ QQQ RSI 모드(안전/공세)는 **방향**을 보고, 변동성 레짐은 **흔
                        f"공세(AG): `{_use_p.get('ag_w') or '균등'}` (0 = 보초병 1주)")
         if _vreg(_use_p.get("vreg")):
             st.caption("🌋 변동성 레짐(V) — SOXX 위험 레짐 달 12분할 · 공세 보유 5일")
+        if _vreg(_use_p.get("dip")):
+            st.caption(f"🏞️ 골짜기 증액 — 4일 종가 비교가 모두 하락인 날 매수 ×{_DIP_MULT:g}")
 
     if st.button("▶ 성과 분석 실행", type="primary", key="dss_run_intro_perf"):
         with st.spinner("데이터 로드 및 분석 중..."):

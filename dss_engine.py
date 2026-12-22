@@ -625,6 +625,12 @@ class DSSParams:
     # V 적용 시작일 (YYYY-MM-DD, 빈 값 = 처음부터). 공격형 → 공격형V 처럼 기존 계좌를
     # 전환할 때, 시작일 이전은 기존 규칙 그대로 재현 → 보유 내역이 실계좌와 일치.
     vol_regime_from: str = ""
+    # 골짜기 증액 (2026-12): 최근 dip_n 거래일 각각의 종가가 그 dip_n 거래일 전 종가보다
+    # 모두 낮으면(전일 종가까지로 판정) 그날 신규 매수 수량 × dip_mult. 티어는 1칸 그대로,
+    # 예수금 한도는 그대로 적용. dip_n = 0 이면 꺼짐. dip_from = 적용 시작일 (빈 값 = 처음부터).
+    dip_n: int = 0
+    dip_mult: float = 1.5
+    dip_from: str = ""
 
 
 def tier_seed(capital: float, divisions: int, tier: int, weights,
@@ -808,8 +814,69 @@ def regime_params(params, regime):
     return replace(params, **kw)
 
 
+def dip_flags(close: pd.Series, n: int) -> pd.Series:
+    """날짜 → 골짜기 신호 (그날 주문에 쓰는 값 = 전일 종가까지로 판정).
+    최근 n 거래일 각각의 종가 < 그 n 거래일 전 종가 가 모두 참이면 True."""
+    c = pd.Series(close).astype(float)
+    down = (c < c.shift(n)).astype(float)          # 비교 대상이 없으면(NaN) 0
+    sig = (down.rolling(n).sum() >= n).to_numpy()
+    out = np.zeros(len(c), dtype=bool)
+    out[1:] = sig[:-1]
+    return pd.Series(out, index=c.index)
+
+
+def dip_next(close: pd.Series, n: int) -> bool:
+    """마지막 종가 다음 거래일의 골짜기 신호 (주문표용)."""
+    c = pd.Series(close).astype(float).dropna()
+    if n <= 0 or len(c) < 2 * n:
+        return False
+    v = c.values
+    return bool(all(v[-1 - k] < v[-1 - k - n] for k in range(n)))
+
+
+def _dip_from(params):
+    v = str(getattr(params, "dip_from", "") or "").strip()
+    if not v:
+        return None
+    try:
+        return pd.Timestamp(v).normalize()
+    except Exception:
+        return None
+
+
+def dip_active(date, params) -> bool:
+    """이 날짜에 골짜기 증액이 켜져 있는지 (dip_n > 0 + 시작일 경과)."""
+    if int(getattr(params, "dip_n", 0) or 0) <= 0:
+        return False
+    f = _dip_from(params)
+    return f is None or pd.Timestamp(date).normalize() >= f
+
+
+def dip_day_map(soxl_daily, dates, params) -> dict:
+    """거래일 → True (골짜기 증액이 적용되는 날만). 꺼져 있으면 {}."""
+    n = int(getattr(params, "dip_n", 0) or 0)
+    if n <= 0 or len(dates) == 0:
+        return {}
+    c = soxl_daily["Close"].astype(float)
+    c.index = pd.to_datetime(c.index)
+    fl = dip_flags(c.sort_index(), n)
+    _from = _dip_from(params)
+    return {d: True for d in dates
+            if bool(fl.get(d, False)) and (_from is None or pd.Timestamp(d) >= _from)}
+
+
+def dip_for(date, params, close: pd.Series) -> bool:
+    """주문 적용일(다음 거래일)의 골짜기 신호 — close = 전일까지의 SOXL 종가."""
+    return dip_active(date, params) and dip_next(close, int(params.dip_n))
+
+
+def dip_qty(qty: int, params, dip: bool) -> int:
+    """골짜기 증액 수량 (예수금 한도 적용 전). 엔진·주문표 공용."""
+    return int(qty * float(params.dip_mult)) if dip and qty > 0 else qty
+
+
 def order_buy_plan(params, mode: str, capital: float, n_pos: int,
-                   buy_order: float, cash: float = None) -> tuple:
+                   buy_order: float, cash: float = None, dip: bool = False) -> tuple:
     """주문표용 다음 티어 매수 (수량, 1회시드). 웹·텔레그램 공용 (SSOT).
 
     엔진 백테스트의 매수 수량 규칙과 동일: 티어 = 보유 수 + 1,
@@ -823,6 +890,9 @@ def order_buy_plan(params, mode: str, capital: float, n_pos: int,
     else:
         seed = capital / div
         qty = int(seed / buy_order) if buy_order > 0 else 0
+    if dip:                                  # 골짜기 증액 — 엔진과 같은 순서 (증액 → 예수금 한도)
+        qty = dip_qty(qty, params, True)
+        seed = seed * float(params.dip_mult)
     if cash is not None:
         qty = cash_capped_qty(qty, cash, buy_order, params.fee_rate)
         seed = min(seed, max(0.0, cash))
@@ -994,6 +1064,7 @@ def run_backtest(params: DSSParams,
     mode_map = get_week_mode_map(mode_series, all_trading_days)
     _tflags = trend_flags(params, soxl_daily, mode_series, trend_prices)
     _vr_map = regime_day_map(trading_days, params, regime_prices)   # 공격형V
+    _dip_map = dip_day_map(soxl_daily, trading_days, params)        # 골짜기 증액
 
     # 자본 조정 이력 정렬 (날짜 오름차순)
     pending_adjs = []
@@ -1163,6 +1234,8 @@ def run_backtest(params: DSSParams,
                 buy_qty = apply_trend(buy_qty, _tflags.get(date, False), params.trend_mult)
                 if day_buy_mult:
                     buy_qty = int(buy_qty * day_buy_mult.get(date, 1.0))
+                if _dip_map:
+                    buy_qty = dip_qty(buy_qty, params, date in _dip_map)
                 buy_qty = cash_capped_qty(buy_qty, cash_at_open, buy_order_price, params.fee_rate)
                 if buy_qty > 0:
                     buy_amount = buy_qty * close
@@ -1313,6 +1386,7 @@ def run_backtest_fast(params: DSSParams,
     _tflags = trend_flags(params, soxl_daily, mode_series, trend_prices)
     _tmult = params.trend_mult
     _vr_map = regime_day_map(trade_dates, params, regime_prices)   # 공격형V
+    _dip_map = dip_day_map(soxl_daily, trade_dates, params)        # 골짜기 증액
     mode_arr = np.array(
         [1 if (day_modes.get(d) if day_modes and d in day_modes
                else mode_map.get(d, "AG")) == "AG" else 0 for d in trade_dates],
@@ -1457,6 +1531,8 @@ def run_backtest_fast(params: DSSParams,
                     buy_qty = apply_trend(buy_qty, _tflags.get(cur_date, False), _tmult)
                 if day_buy_mult:
                     buy_qty = int(buy_qty * day_buy_mult.get(cur_date, 1.0))
+                if _dip_map:
+                    buy_qty = dip_qty(buy_qty, params, cur_date in _dip_map)
                 buy_qty = cash_capped_qty(buy_qty, cash_at_open, buy_order, fee_r)
                 if buy_qty > 0:
                     buy_amt = buy_qty * close

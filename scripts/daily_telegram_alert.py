@@ -557,7 +557,8 @@ def calc_dss_order(acct_data: dict) -> dict | None:
                                 build_mode_series, get_week_mode_map,
                                 get_current_week_mode, next_us_trading_days,
                                 parse_tier_weights, order_buy_plan,
-                                vol_regime_for, regime_params, regime_active)
+                                vol_regime_for, regime_params, regime_active,
+                                dip_for, dip_active)
     except ImportError as e:
         print(f"    ⚠️ dss_engine import 실패: {e}")
         return None
@@ -611,6 +612,10 @@ def calc_dss_order(acct_data: dict) -> dict | None:
         # 변동성 레짐(공격형V) — 웹 주문표와 동일 (엔진이 SOXX 를 직접 로드)
         vol_regime=str(ap.get("vreg", "") or "").strip().lower() not in ("", "0", "false", "none"),
         vol_regime_from=str(ap.get("vreg_from", "") or "").strip(),
+        # 골짜기 증액 — 웹 주문표와 동일 (4일 종가 비교가 모두 하락인 날 매수 ×1.5)
+        dip_n=4 if str(ap.get("dip", "") or "").strip().lower() not in ("", "0", "false", "none") else 0,
+        dip_mult=1.5,
+        dip_from=str(ap.get("dip_from", "") or "").strip(),
     )
 
     today_str = datetime.today().strftime("%Y-%m-%d")
@@ -649,6 +654,16 @@ def calc_dss_order(acct_data: dict) -> dict | None:
         except Exception as _ve:
             print(f"    ⚠️ 변동성 레짐 판정 실패 → 기본 규칙: {_ve}")
     order_params = regime_params(dss_params, _vreg_state)
+    # 골짜기 증액: 전일 종가까지로 판정 (엔진 dip_for 한 곳)
+    _dip_on = int(dss_params.dip_n) > 0
+    _dip_live = _dip_on and dip_active(_next_date, dss_params)
+    _dip_today = False
+    if _dip_live:
+        try:
+            _dc = soxl["Close"].astype(float)
+            _dip_today = bool(dip_for(_next_date, dss_params, _dc[_dc.index <= last_date]))
+        except Exception as _de:
+            print(f"    ⚠️ 골짜기 신호 판정 실패 → 기본 수량: {_de}")
 
     cur_buy_pct = (ag_buy if last_mode == "AG" else sf_buy) / 100
     cur_sell_pct = (ag_sell if last_mode == "AG" else sf_sell) / 100
@@ -720,7 +735,7 @@ def calc_dss_order(acct_data: dict) -> dict | None:
     # 엔진의 capital(투자금)은 PCR 갱신 + 자본 조정 모두 이미 반영된 값.
     # 티어 비중 반영 수량 — 웹 주문표와 같은 엔진 함수 사용 (SSOT)
     buy_qty_est, seed_per_trade = order_buy_plan(
-        order_params, last_mode, capital, n_pos, next_buy_order, cash=cash)
+        order_params, last_mode, capital, n_pos, next_buy_order, cash=cash, dip=_dip_today)
 
     return {
         "prev_close": prev_close, "last_date": last_date, "last_mode": last_mode,
@@ -736,6 +751,8 @@ def calc_dss_order(acct_data: dict) -> dict | None:
         "vol_regime_on": _vreg_on, "vol_regime": _vreg_state,
         "vol_regime_pending": (dss_params.vol_regime_from
                                if _vreg_on and not regime_active(_next_date, dss_params) else ""),
+        "dip_on": _dip_on, "dip_today": _dip_today, "dip_mult": float(dss_params.dip_mult),
+        "dip_pending": dss_params.dip_from if _dip_on and not _dip_live else "",
     }
 
 
@@ -766,6 +783,10 @@ def build_dss_message(os_result: dict, acct_name: str = "") -> str:
             lines.append(f"🌋 변동성 레짐: {'🟢' if _r == '안정' else '🟡'} {_r} → 기본 규칙")
         else:
             lines.append("🌋 변동성 레짐: 판정 대기 → 기본 규칙")
+    if _o.get("dip_on") and _o.get("dip_pending"):
+        lines.append(f"🏞️ 골짜기 증액: {_o['dip_pending']}부터 적용")
+    elif _o.get("dip_today"):
+        lines.append(f"🏞️ 골짜기 신호 → 오늘 매수 수량 ×{_o.get('dip_mult', 1.5):g}")
 
     _today_ts = pd.Timestamp(datetime.today().date())
     _tdays = pd.DatetimeIndex([])
