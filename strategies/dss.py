@@ -44,7 +44,7 @@ from dss_engine import (
     run_backtest, run_backtest_fast, DSSParams,
     next_us_trading_days,
     parse_tier_weights, order_buy_plan, vol_regime_for, regime_params, regime_active,
-    vol_regime_table, load_regime_prices, dip_for, dip_active,
+    vol_regime_table, load_regime_prices, dip_for, dip_active, dip_flags,
 )
 
 from common.config import _IS_CLOUD, _CONFIG, load_config, save_config, \
@@ -3273,6 +3273,26 @@ def render_db_tab(params=None):
 # 탭 6: 전략 소개 & 성과 분석
 # ══════════════════════════════════════════════
 
+def _intro_stats(bt, capital) -> dict:
+    """성과 분석 비교용 핵심 지표 (아래 본문과 같은 계산식)."""
+    _final = float(bt.iloc[-1]["총자산"])
+    _years = len(bt) / 252
+    _cagr = (_final / capital) ** (1 / _years) - 1 if _years > 0 else 0.0
+    _peak = bt["총자산"].cummax()
+    _mdd = float(((bt["총자산"] - _peak) / _peak).min())
+    return {"final": _final, "cagr": _cagr, "mdd": _mdd,
+            "calmar": abs(_cagr / _mdd) if _mdd != 0 else 0.0}
+
+
+def _intro_yearly(eq, capital) -> pd.Series:
+    """연도별 수익률(%) — 전년 말 대비, 첫 해는 시작 자본 대비."""
+    _s = pd.Series(eq["총자산"].astype(float).values, index=pd.to_datetime(eq["날짜"]))
+    _last = _s.groupby(_s.index.year).last()
+    _prev = _last.shift(1)
+    _prev.iloc[0] = capital
+    return (_last / _prev - 1) * 100
+
+
 def render_intro_tab(params):
     """전략 소개 & 성과 분석 탭."""
     p = params
@@ -3303,6 +3323,7 @@ QQQ 주간 RSI를 기반으로 **안전모드(SF)**와 **공세모드(AG)**를 �
 - **시드 분할 관리**: 각 시드별 독립적 매수-매도-손절 사이클
 - **자동 복리**: 매도 N회마다 실현손익을 투자금에 반영
 - **변동성 레짐 (V 프리셋)**: 반도체 변동성이 커지는 달에는 더 잘게 나눠 매수
+- **골짜기 증액 (옵션)**: 4일 종가 비교가 모두 하락인 날에는 매수 수량을 1.5배로
         """)
 
     with right:
@@ -3574,6 +3595,94 @@ QQQ RSI 모드(안전/공세)는 **방향**을 보고, 변동성 레짐은 **흔
     st.divider()
 
     # ──────────────────────────────────────────
+    # 5-2. 골짜기 증액 (옵션)
+    # ──────────────────────────────────────────
+    st.subheader("🏞️ 골짜기 증액 (옵션)")
+    st.markdown(f"""
+변동성 레짐이 **위험한 달에 매수를 줄이는** 규칙이라면, 골짜기 증액은 **많이 눌린 날에 매수를 늘리는** 규칙입니다.
+SOXL 의 최근 4거래일 종가를 각각 **4거래일 전 종가**와 비교해, 네 번 모두 낮으면 '골짜기'로 보고
+그날 신규 매수 수량을 **{_DIP_MULT:g}배**로 삽니다. 모드 판정·매수가·매도가·손절 규칙은 그대로입니다.
+    """)
+    g1, g2 = st.columns([3, 2])
+    with g1:
+        st.markdown("##### 판정 (전일 종가까지로 계산 → 오늘 주문에 적용)")
+        st.dataframe(pd.DataFrame({
+            "비교": ["① 전일 종가", "② 2일 전 종가", "③ 3일 전 종가", "④ 4일 전 종가"],
+            "상대": ["5일 전 종가", "6일 전 종가", "7일 전 종가", "8일 전 종가"],
+            "조건": ["더 낮다", "더 낮다", "더 낮다", "더 낮다"],
+        }), hide_index=True, use_container_width=True)
+        st.markdown(f"""
+네 줄이 **모두** 참인 날만 신호입니다. '4일 연속 하락'과는 다릅니다 — 하루 반등이 끼어도
+4일 전보다 낮은 상태가 이어지면 신호가 유지됩니다. 전체 거래일의 약 18% 가 해당합니다.
+
+##### 신호가 난 날 바뀌는 것
+1. **매수 수량 × {_DIP_MULT:g}** — 그날 살 티어 한 칸의 수량만 늘어납니다 (티어 수는 그대로)
+2. **예수금 한도는 그대로** — 예수금이 모자라면 살 수 있는 만큼만 삽니다
+3. 매수 조건(종가 ≤ 매수 주문가)이 안 맞으면 평소처럼 사지 않습니다
+
+##### 켜는 방법
+- 주문표 탭 → 계좌 → **✏️ 파라미터 수정** → 🏞️ 골짜기 증액 체크 (변동성 레짐 V 를 쓰는 계좌만)
+- 매매 중인 계좌는 **적용 시작일** 이후 주문부터 바뀌고, 그 전 매매 내역은 그대로 유지됩니다
+        """)
+    with g2:
+        st.info(f"""
+**왜 V 와 같이 쓰나**
+
+눌린 날 더 크게 사는 규칙이라,
+길게 빠지는 장에서는 예수금을
+더 빨리 씁니다.
+
+위험 달에 매수를 줄여 주는 V 가
+받쳐 줄 때만 낙폭이 늘지 않고
+수익만 올라갔습니다.
+V 없는 공격형에서는 효과가
+거의 없었습니다.
+
+**주의**
+
+신호 날에 여러 번 사면 분할수를
+다 채우기 전에 예수금이 먼저
+바닥날 수 있습니다.
+        """)
+    st.markdown("##### 백테스트 비교 (2010-03 ~ 2026-12-21)")
+    st.dataframe(pd.DataFrame({
+        "설정": ["🌋 공격형V", "🌋 공격형V + 🏞️", "🌋 공격형V6", "🌋 공격형V6 + 🏞️"],
+        "CAGR": ["63.8%", "68.6%", "70.0%", "74.8%"],
+        "MDD": ["-42.5%", "-42.6%", "-43.9%", "-44.3%"],
+        "칼마": ["1.50", "1.61", "1.59", "1.69"],
+    }), hide_index=True, use_container_width=True)
+    st.caption("개선 폭은 크지 않습니다 (칼마 +0.10). 같은 만큼 매일 고르게 늘려 사면 수익과 낙폭이 함께 커져 "
+               "칼마가 그대로였고, 무작위로 고른 날에 늘려도 마찬가지였습니다 — 신호 날을 고른 효과입니다. "
+               "비교 기간 3·4일, 배수 1.25배에서 2배 사이에서는 비슷한 결과가 나왔고, 5일 이상은 효과가 없었습니다. "
+               "아래 '전략 성과 분석'에서 직접 켜고 꺼서 비교할 수 있습니다.")
+    with st.expander("🗓️ 최근 골짜기 판정", expanded=False):
+        try:
+            _gc = get_soxl_data()["Close"].astype(float)
+            _gf = dip_flags(_gc, _DIP_N)
+            _gt = pd.DataFrame({"종가": _gc, "4일 전 종가": _gc.shift(_DIP_N)}).tail(10)
+            _nx = next_us_trading_days(_gc.index[-1], 1)
+            _rows = [{"주문일": pd.Timestamp(_d).strftime("%Y-%m-%d"),
+                      "신호": "🏞️ 골짜기 → 매수 ×%g" % _DIP_MULT if bool(_gf.get(_d, False)) else "—"}
+                     for _d in _gt.index]
+            if len(_nx):
+                _rows.append({"주문일": pd.Timestamp(_nx[0]).strftime("%Y-%m-%d") + " (다음 주문)",
+                              "신호": "🏞️ 골짜기 → 매수 ×%g" % _DIP_MULT
+                              if dip_for(_nx[0], DSSParams(dip_n=_DIP_N), _gc) else "—"})
+            _gl, _gr = st.columns(2)
+            _gl.dataframe(pd.DataFrame({
+                "날짜": [pd.Timestamp(_d).strftime("%Y-%m-%d") for _d in _gt.index],
+                "종가": [f"${_v:,.2f}" for _v in _gt["종가"]],
+                "4일 전 종가": [f"${_v:,.2f}" for _v in _gt["4일 전 종가"]],
+                "비교": ["▼ 낮음" if _a < _b else "▲ 높음" for _a, _b in zip(_gt["종가"], _gt["4일 전 종가"])],
+            }), hide_index=True, use_container_width=True)
+            _gr.dataframe(pd.DataFrame(_rows[::-1]), hide_index=True, use_container_width=True)
+            st.caption("왼쪽 '비교'가 4거래일 연속 ▼ 이면 그다음 거래일 주문이 골짜기 신호입니다.")
+        except Exception as _ge:
+            st.caption(f"⚠️ SOXL 데이터를 불러오지 못해 판정 내역을 표시할 수 없습니다: {_ge}")
+
+    st.divider()
+
+    # ──────────────────────────────────────────
     # 6. 성과 분석 (동적 차트)
     # ──────────────────────────────────────────
     st.subheader("📊 전략 성과 분석")
@@ -3600,6 +3709,17 @@ QQQ RSI 모드(안전/공세)는 **방향**을 보고, 변동성 레짐은 **흔
             _use_p[_k] = _pr[_k]
         for _k in _DSS_W_KEYS + _DSS_V_KEYS:
             _use_p[_k] = _pr.get(_k, "")
+
+    # 골짜기 증액을 얹어서 비교 (프리셋에는 없는 옵션 — 여기서 켜고 끈다)
+    if "dss_intro_dip" not in st.session_state:
+        st.session_state["dss_intro_dip"] = False
+    _intro_dip = st.checkbox(f"{_DIP_LABEL} 를 함께 적용 (끈 결과와 나란히 비교)",
+                             key="dss_intro_dip", help=_DIP_HELP)
+    if _src_idx == 0 and _vreg(_use_p.get("dip")):
+        _intro_dip = True                      # 사이드바에서 이미 켠 경우
+    _use_p["dip"] = "1" if _intro_dip else ""
+    if _intro_dip and not _vreg(_use_p.get("vreg")):
+        st.caption("⚠️ 변동성 레짐(V)이 꺼진 설정입니다 — 골짜기 증액은 V 와 함께 쓸 때만 검증됐습니다.")
 
     # 선택된 파라미터 미리보기
     with st.expander("🔍 적용 파라미터 확인", expanded=False):
@@ -3648,10 +3768,21 @@ QQQ RSI 모드(안전/공세)는 **방향**을 보고, 변동성 레짐은 **흔
                 params_intro, soxl_intro, mode_series_intro,
                 _start_date, _end_date,
             )
+            _cmp = None
+            if _intro_dip and bt_intro is not None and not bt_intro.empty:
+                from dataclasses import replace as _dc_replace
+                _bt_off = run_backtest(_dc_replace(params_intro, dip_n=0), soxl_intro,
+                                       mode_series_intro, _start_date, _end_date)
+                if _bt_off is not None and not _bt_off.empty:
+                    _cmp = {"끔": _intro_stats(_bt_off, _initial_capital),
+                            "켬": _intro_stats(bt_intro, _initial_capital),
+                            "eq_off": _bt_off[["날짜", "총자산"]].copy(),
+                            "n_dip": int((bt_intro["수량"] > _bt_off["수량"].reindex(bt_intro.index).fillna(0)).sum())}
 
         if bt_intro is not None and not bt_intro.empty:
             st.session_state["dss_intro_bt"] = bt_intro
-            st.session_state["dss_intro_bt_label"] = _src_sel
+            st.session_state["dss_intro_bt_label"] = _src_sel + (" + 🏞️ 골짜기 증액" if _intro_dip else "")
+            st.session_state["dss_intro_cmp"] = _cmp
 
     _intro_bt = st.session_state.get("dss_intro_bt")
     if _intro_bt is not None and not _intro_bt.empty:
@@ -3659,6 +3790,29 @@ QQQ RSI 모드(안전/공세)는 **방향**을 보고, 변동성 레짐은 **흔
         _bt_label = st.session_state.get("dss_intro_bt_label", "")
         if _bt_label:
             st.caption(f"📌 분석 기준: **{_bt_label}**")
+        _cmp = st.session_state.get("dss_intro_cmp")
+        if _cmp:
+            _o, _n = _cmp["끔"], _cmp["켬"]
+            st.markdown("##### 🏞️ 골짜기 증액 — 끈 결과와 비교")
+            st.dataframe(pd.DataFrame({
+                "": ["옵션 끔", "🏞️ 옵션 켬", "차이"],
+                "CAGR": [f"{_o['cagr']*100:.1f}%", f"{_n['cagr']*100:.1f}%", f"{(_n['cagr']-_o['cagr'])*100:+.1f}%p"],
+                "MDD": [f"{_o['mdd']*100:.1f}%", f"{_n['mdd']*100:.1f}%", f"{(_n['mdd']-_o['mdd'])*100:+.1f}%p"],
+                "Calmar": [f"{_o['calmar']:.2f}", f"{_n['calmar']:.2f}", f"{_n['calmar']-_o['calmar']:+.2f}"],
+                "최종 자산": [f"${_o['final']:,.0f}", f"${_n['final']:,.0f}", f"{(_n['final']/_o['final']-1)*100:+.1f}%"],
+            }), hide_index=True, use_container_width=True)
+            _yo = _intro_yearly(_cmp["eq_off"], _initial_capital)
+            _yn = _intro_yearly(bt[["날짜", "총자산"]], _initial_capital)
+            _yy = pd.DataFrame({"옵션 끔": _yo, "🏞️ 옵션 켬": _yn})
+            _yy["차이"] = _yy["🏞️ 옵션 켬"] - _yy["옵션 끔"]
+            with st.expander("연도별 수익률 비교 (전년 말 대비)", expanded=False):
+                st.dataframe(pd.DataFrame({
+                    "연도": [str(_y) for _y in _yy.index],
+                    "옵션 끔": [f"{_v:+.1f}%" for _v in _yy["옵션 끔"]],
+                    "🏞️ 옵션 켬": [f"{_v:+.1f}%" for _v in _yy["🏞️ 옵션 켬"]],
+                    "차이": [f"{_v:+.1f}%p" for _v in _yy["차이"]],
+                }), hide_index=True, use_container_width=True)
+            st.caption("아래 지표·차트는 옵션을 켠 결과입니다.")
 
         # 핵심 지표
         _final = float(bt.iloc[-1]['총자산'])
